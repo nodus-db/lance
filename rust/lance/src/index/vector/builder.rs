@@ -1500,6 +1500,38 @@ impl<S: IvfSubIndex + 'static, Q: Quantization + 'static> IvfIndexBuilder<S, Q> 
                                     batches.push(batch.drop_column(PART_ID_COLUMN)?);
                                 }
                             }
+                            if std::env::var_os("LANCE_INDEX_DIAG").is_some() {
+                                // The written column's bytes follow the row order the partition
+                                // holds. Two hashes: over the sequence as read, and over the sorted
+                                // set, so a caller can tell a reordered partition from one whose
+                                // membership changed.
+                                let mut ids: Vec<u64> = Vec::new();
+                                for batch in &batches {
+                                    if let Some(col) = batch.column_by_name(ROW_ID) {
+                                        if let Some(col) = col
+                                            .as_any()
+                                            .downcast_ref::<arrow_array::UInt64Array>()
+                                        {
+                                            ids.extend(col.values().iter().copied());
+                                        }
+                                    }
+                                }
+                                let fnv = |values: &[u64]| {
+                                    let mut h = 0xcbf2_9ce4_8422_2325u64;
+                                    for v in values {
+                                        h = (h.rotate_left(5) ^ *v).wrapping_mul(0x100_0000_01b3);
+                                    }
+                                    h
+                                };
+                                let ordered = fnv(&ids);
+                                ids.sort_unstable();
+                                let sorted = fnv(&ids);
+                                eprintln!(
+                                    "LANCE-DIAG partition_order p={} rows={} ordered={ordered:016x} sorted={sorted:016x}",
+                                    partition.partition_id,
+                                    ids.len()
+                                );
+                            }
                             inputs.push(FreshPartitionInput {
                                 partition_id: partition.partition_id,
                                 batches,

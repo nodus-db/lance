@@ -52,7 +52,7 @@ use lance_linalg::kernels::normalize_fsl_owned;
 use super::VectorIndex;
 use crate::Dataset;
 use crate::index::prefilter::PreFilter;
-use crate::index::vector::utils::maybe_sample_training_data;
+use crate::index::vector::utils::maybe_sample_training_data_with_seed;
 use crate::io::exec::knn::KNN_INDEX_SCHEMA;
 use crate::{Error, Result};
 
@@ -616,8 +616,14 @@ pub async fn build_pq_model_in_fragments(
         expected_sample_size
     );
     let start = std::time::Instant::now();
-    let mut training_data =
-        maybe_sample_training_data(dataset, column, expected_sample_size, fragment_ids).await?;
+    let mut training_data = maybe_sample_training_data_with_seed(
+        dataset,
+        column,
+        expected_sample_size,
+        fragment_ids,
+        params.seed,
+    )
+    .await?;
     info!(
         "Finished loading training data in {:02} seconds",
         start.elapsed().as_secs_f32()

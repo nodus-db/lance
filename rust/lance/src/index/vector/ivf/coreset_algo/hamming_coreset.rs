@@ -100,6 +100,7 @@ impl StreamingCoresetAlgorithm for HammingCoresetAlgorithm {
         sample_ranges: &FixedIvfTrainingRanges,
         initial_centroids: &FixedSizeListArray,
         passes: usize,
+        _seed: Option<u64>,
         on_progress: KMeansProgressCallback,
     ) -> Result<FixedSizeListArray> {
         refine_streaming_hamming_kmodes_with_sampler(
@@ -123,6 +124,7 @@ impl StreamingCoresetAlgorithm for HammingCoresetAlgorithm {
         initial_centroids: &FixedSizeListArray,
         fragment_ids: Option<&[u32]>,
         passes: usize,
+        seed: Option<u64>,
         on_progress: KMeansProgressCallback,
     ) -> Result<FixedSizeListArray> {
         refine_streaming_hamming_kmodes_with_resampling(
@@ -134,6 +136,7 @@ impl StreamingCoresetAlgorithm for HammingCoresetAlgorithm {
             initial_centroids,
             fragment_ids,
             passes,
+            seed,
             on_progress,
         )
         .await

@@ -74,6 +74,7 @@ pub(in crate::index::vector::ivf) trait StreamingCoresetAlgorithm:
         sample_ranges: &FixedIvfTrainingRanges,
         initial_centroids: &FixedSizeListArray,
         passes: usize,
+        seed: Option<u64>,
         on_progress: KMeansProgressCallback,
     ) -> Result<FixedSizeListArray>;
 
@@ -88,6 +89,7 @@ pub(in crate::index::vector::ivf) trait StreamingCoresetAlgorithm:
         initial_centroids: &FixedSizeListArray,
         fragment_ids: Option<&[u32]>,
         passes: usize,
+        seed: Option<u64>,
         on_progress: KMeansProgressCallback,
     ) -> Result<FixedSizeListArray>;
 }

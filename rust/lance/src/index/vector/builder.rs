@@ -823,6 +823,14 @@ impl<S: IvfSubIndex + 'static, Q: Quantization + 'static> IvfIndexBuilder<S, Q> 
                     .ivf_params
                     .as_ref()
                     .ok_or(Error::invalid_input("IVF build params not set"))?;
+                if std::env::var_os("LANCE_INDEX_DIAG").is_some() {
+                    eprintln!(
+                        "LANCE-DIAG load_or_build_ivf uri={} column={} partitions={:?}",
+                        dataset.uri(),
+                        self.column,
+                        ivf_params.num_partitions
+                    );
+                }
                 super::build_ivf_model(
                     dataset,
                     &self.column,
@@ -858,11 +866,12 @@ impl<S: IvfSubIndex + 'static, Q: Quantization + 'static> IvfIndexBuilder<S, Q> 
             "loading training data for quantizer. sample size: {}",
             sample_size_hint
         );
-        let training_data = utils::maybe_sample_training_data(
+        let training_data = utils::maybe_sample_training_data_with_seed(
             dataset,
             &self.column,
             sample_size_hint,
             self.fragment_filter.as_deref(),
+            self.ivf_params.as_ref().and_then(|params| params.seed),
         )
         .await?;
         info!(

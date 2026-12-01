@@ -54,6 +54,8 @@ use object_store::ObjectStoreExt;
 use object_store::path::Path;
 use prost::Message;
 use rand::{Rng, seq::index::sample as sample_indices};
+
+use crate::index::vector::utils::sample_rng;
 use roaring::RoaringBitmap;
 use rowids::get_row_id_index;
 use serde::{Deserialize, Serialize};
@@ -2335,10 +2337,26 @@ impl Dataset {
         projection: &Schema,
         fragment_ids: Option<&[u32]>,
     ) -> Result<RecordBatch> {
+        self.sample_with_seed(n, projection, fragment_ids, None)
+            .await
+    }
+
+    /// [`Dataset::sample`] with an explicit RNG seed.
+    ///
+    /// `seed = Some(_)` is a reproducibility contract: two calls with the same seed over the same
+    /// dataset version (and the same `fragment_ids`) draw the same rows. `None` keeps the ambient,
+    /// unseeded behaviour of [`Dataset::sample`].
+    pub async fn sample_with_seed(
+        &self,
+        n: usize,
+        projection: &Schema,
+        fragment_ids: Option<&[u32]>,
+        seed: Option<u64>,
+    ) -> Result<RecordBatch> {
         match fragment_ids {
             None => {
                 let num_rows = self.count_rows(None).await?;
-                let offsets = sample_row_offsets(&mut rand::rng(), num_rows, n);
+                let offsets = sample_row_offsets(&mut sample_rng(seed), num_rows, n);
                 self.take(&offsets, projection.clone()).await
             }
             Some(fragment_ids) => {
@@ -2368,7 +2386,7 @@ impl Dataset {
                         usize::MAX
                     ))
                 })?;
-                let offsets = sample_row_offsets(&mut rand::rng(), num_rows, n);
+                let offsets = sample_row_offsets(&mut sample_rng(seed), num_rows, n);
 
                 let row_addrs = row_offsets_to_row_addresses(&selected_fragments, &offsets).await?;
                 let dataset = Arc::new(self.clone());

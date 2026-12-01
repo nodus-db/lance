@@ -133,6 +133,7 @@ impl<T: StreamingKMeansArrowType> StreamingCoresetAlgorithm for FloatCoresetAlgo
         sample_ranges: &FixedIvfTrainingRanges,
         initial_centroids: &FixedSizeListArray,
         passes: usize,
+        _seed: Option<u64>,
         on_progress: KMeansProgressCallback,
     ) -> Result<FixedSizeListArray> {
         refine_streaming_kmeans_with_sampler::<T>(
@@ -157,6 +158,7 @@ impl<T: StreamingKMeansArrowType> StreamingCoresetAlgorithm for FloatCoresetAlgo
         initial_centroids: &FixedSizeListArray,
         fragment_ids: Option<&[u32]>,
         passes: usize,
+        seed: Option<u64>,
         on_progress: KMeansProgressCallback,
     ) -> Result<FixedSizeListArray> {
         refine_streaming_kmeans_with_resampling::<T>(
@@ -169,6 +171,7 @@ impl<T: StreamingKMeansArrowType> StreamingCoresetAlgorithm for FloatCoresetAlgo
             initial_centroids,
             fragment_ids,
             passes,
+            seed,
             on_progress,
         )
         .await

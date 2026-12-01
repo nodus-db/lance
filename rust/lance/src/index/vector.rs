@@ -1462,6 +1462,12 @@ async fn build_vector_index_impl(
                     })
                 }
                 IndexFileVersion::V3 => {
+                    if std::env::var_os("LANCE_INDEX_DIAG").is_some() {
+                        eprintln!(
+                            "LANCE-DIAG create_index stages={:?} ivf_partitions={:?}",
+                            stages, ivf_params.num_partitions
+                        );
+                    }
                     let mut builder = IvfIndexBuilder::<FlatIndex, ProductQuantizer>::new(
                         dataset.clone(),
                         column.to_owned(),

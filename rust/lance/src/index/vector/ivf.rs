@@ -8,7 +8,7 @@ use super::{
     LogicalIvfView, derive_hnsw_params,
     pq::{PQIndex, build_pq_model},
     utils::{
-        filter_finite_training_data, infer_vector_dim, maybe_sample_training_data,
+        filter_finite_training_data, infer_vector_dim, maybe_sample_training_data_with_seed,
         sample_unseen_training_data,
     },
 };
@@ -2161,8 +2161,14 @@ pub async fn build_ivf_model(
         "Loading training data for IVF. Sample size: {}",
         sample_size_hint
     );
-    let training_data =
-        maybe_sample_training_data(dataset, column, sample_size_hint, fragment_ids).await?;
+    let training_data = maybe_sample_training_data_with_seed(
+        dataset,
+        column,
+        sample_size_hint,
+        fragment_ids,
+        params.seed,
+    )
+    .await?;
     info!(
         "Finished loading training data in {:02} seconds",
         start.elapsed().as_secs_f32()
@@ -3855,6 +3861,7 @@ async fn sample_ivf_training_chunk(
     metric_type: MetricType,
     fragment_ids: Option<&[u32]>,
     drawn_offsets: Option<(&Arc<Mutex<RoaringTreemap>>, usize)>,
+    seed: Option<u64>,
 ) -> Result<(FixedSizeListArray, MetricType)> {
     let training_data = match drawn_offsets {
         Some((drawn_offsets, max_drawn)) => {
@@ -3865,10 +3872,20 @@ async fn sample_ivf_training_chunk(
                 fragment_ids,
                 drawn_offsets.clone(),
                 max_drawn,
+                seed,
             )
             .await?
         }
-        None => maybe_sample_training_data(dataset, column, sample_size_hint, fragment_ids).await?,
+        None => {
+            maybe_sample_training_data_with_seed(
+                dataset,
+                column,
+                sample_size_hint,
+                fragment_ids,
+                seed,
+            )
+            .await?
+        }
     };
     let (training_data, mt) = if metric_type == MetricType::Cosine {
         let training_data = normalize_fsl_owned(training_data)?;
@@ -4766,6 +4783,7 @@ async fn refine_streaming_kmeans_with_resampling<T: StreamingKMeansArrowType>(
     initial_centroids: &FixedSizeListArray,
     fragment_ids: Option<&[u32]>,
     passes: usize,
+    seed: Option<u64>,
     on_progress: Arc<dyn Fn(u32, u32) + Send + Sync>,
 ) -> Result<FixedSizeListArray> {
     let metric_policy = streaming_float_kmeans_metric_policy::<T>(metric_type)?;
@@ -4786,6 +4804,7 @@ async fn refine_streaming_kmeans_with_resampling<T: StreamingKMeansArrowType>(
                 metric_type,
                 fragment_ids,
                 None,
+                seed,
             )
             .await?;
             metric_policy.validate_sample_metric(mt)?;
@@ -4863,6 +4882,7 @@ async fn refine_streaming_hamming_kmodes_with_resampling(
     initial_centroids: &FixedSizeListArray,
     fragment_ids: Option<&[u32]>,
     passes: usize,
+    seed: Option<u64>,
     on_progress: KMeansProgressCallback,
 ) -> Result<FixedSizeListArray> {
     let dimension = initial_centroids.value_length() as usize;
@@ -4882,6 +4902,7 @@ async fn refine_streaming_hamming_kmodes_with_resampling(
                 DistanceType::Hamming,
                 fragment_ids,
                 None,
+                seed,
             )
             .await?;
             HAMMING_METRIC_POLICY.validate_sample_metric(metric_type)?;
@@ -5963,6 +5984,7 @@ async fn train_streaming_coreset_ivf_model_with_algorithm<A: StreamingCoresetAlg
                     drawn_offsets
                         .as_ref()
                         .map(|drawn_offsets| (drawn_offsets, max_drawn)),
+                    params.seed,
                 )
                 .await?
             };
@@ -6034,6 +6056,7 @@ async fn train_streaming_coreset_ivf_model_with_algorithm<A: StreamingCoresetAlg
                             sample_ranges,
                             &centroids,
                             params.streaming_refine_passes,
+                            params.seed,
                             on_progress.clone(),
                         )
                         .await?
@@ -6048,6 +6071,7 @@ async fn train_streaming_coreset_ivf_model_with_algorithm<A: StreamingCoresetAlg
                             &centroids,
                             fragment_ids,
                             params.streaming_refine_passes,
+                            params.seed,
                             on_progress.clone(),
                         )
                         .await?
@@ -6160,6 +6184,7 @@ async fn train_streaming_ivf_model(
                 metric_type,
                 fragment_ids,
                 None,
+                params.seed,
             )
             .await?;
             diag_training("streaming_chunk", &training_data);

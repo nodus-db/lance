@@ -3813,9 +3813,13 @@ where
             let _ = progress_tx.send(total);
         })
     };
-    let kmeans_params = KMeansParams::new(centroids, params.max_iters as u32, REDOS, metric_type)
-        .with_balance_factor(1.0)
-        .with_on_progress(on_progress);
+    let mut kmeans_params =
+        KMeansParams::new(centroids, params.max_iters as u32, REDOS, metric_type)
+            .with_balance_factor(1.0)
+            .with_on_progress(on_progress);
+    if let Some(seed) = params.seed {
+        kmeans_params = kmeans_params.with_seed(seed);
+    }
     let kmeans = lance_index::vector::kmeans::train_kmeans::<T>(
         data,
         kmeans_params,
@@ -4558,6 +4562,7 @@ struct KMeansStepOptions {
     sample_rate: usize,
     max_iters: usize,
     disable_hierarchical: bool,
+    seed: Option<u64>,
     on_progress: KMeansProgressCallback,
 }
 
@@ -4575,6 +4580,9 @@ where
         KMeansParams::new(centroids, options.max_iters as u32, 1, options.metric_type)
             .with_balance_factor(1.0)
             .with_on_progress(options.on_progress.clone());
+    if let Some(seed) = options.seed {
+        kmeans_params = kmeans_params.with_seed(seed);
+    }
     if has_centroids || options.disable_hierarchical {
         // Incremental refinement already has the full centroid set. Streaming
         // metric policy can also require flat local training.
@@ -5281,6 +5289,7 @@ fn append_local_coreset<T: StreamingKMeansArrowType>(
     metric_policy: &dyn StreamingFloatKMeansMetricPolicy<T>,
     local_k: usize,
     max_iters: usize,
+    seed: Option<u64>,
     on_progress: Arc<dyn Fn(u32, u32) + Send + Sync>,
 ) -> Result<()> {
     let dimension = data.value_length() as usize;
@@ -5306,6 +5315,7 @@ fn append_local_coreset<T: StreamingKMeansArrowType>(
             sample_rate,
             max_iters,
             disable_hierarchical: metric_policy.disable_local_hierarchical(),
+            seed,
             on_progress,
         },
     )?;
@@ -5977,6 +5987,7 @@ async fn train_streaming_coreset_ivf_model_with_algorithm<A: StreamingCoresetAlg
                 &training_data,
                 local_k,
                 params.max_iters,
+                params.seed,
                 on_progress.clone(),
             )?;
             algorithm.append_coreset(&mut coreset, chunk_coreset)?;
@@ -6162,6 +6173,7 @@ async fn train_streaming_ivf_model(
                 sample_rate: step_sample_rate,
                 max_iters: params.max_iters,
                 disable_hierarchical: false,
+                seed: params.seed,
                 on_progress: on_progress.clone(),
             },
             )?;
@@ -9171,6 +9183,7 @@ mod tests {
                     sample_rate: 2,
                     max_iters: 1,
                     disable_hierarchical: true,
+                    seed: None,
                     on_progress: Arc::new(|_, _| {}),
                 },
             )

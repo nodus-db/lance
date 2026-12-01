@@ -57,6 +57,7 @@ impl<T: StreamingKMeansArrowType> StreamingCoresetAlgorithm for FloatCoresetAlgo
         data: &FixedSizeListArray,
         local_k: usize,
         max_iters: usize,
+        seed: Option<u64>,
         on_progress: KMeansProgressCallback,
     ) -> Result<()> {
         append_local_coreset::<T>(
@@ -65,6 +66,7 @@ impl<T: StreamingKMeansArrowType> StreamingCoresetAlgorithm for FloatCoresetAlgo
             self.metric_policy,
             local_k,
             max_iters,
+            seed,
             on_progress,
         )
     }

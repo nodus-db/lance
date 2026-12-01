@@ -38,6 +38,11 @@ pub struct IvfBuildParams {
     /// If true, the centroids will be retrained based on provided `centroids`.
     pub retrain: bool,
 
+    /// Seed for the k-means centroid initialisation. `None` (the default)
+    /// draws from the OS, so two builds of the same data may differ; set it to
+    /// make the built IVF model reproducible.
+    pub seed: Option<u64>,
+
     pub sample_rate: usize,
 
     /// Optional per-step sample rate for streaming IVF kmeans training.
@@ -95,6 +100,7 @@ impl Default for IvfBuildParams {
             max_iters: 50,
             centroids: None,
             retrain: false,
+            seed: None,
             sample_rate: 256, // See faiss
             streaming_sample_rate: None,
             streaming_coreset_rate: None,

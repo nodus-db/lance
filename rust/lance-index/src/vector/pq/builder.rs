@@ -45,6 +45,11 @@ pub struct PQBuildParams {
 
     /// Sample rate to train PQ codebook.
     pub sample_rate: usize,
+
+    /// Seed for the per-sub-vector k-means initialisation. `None` (the
+    /// default) draws from the OS, so two codebooks trained on the same data
+    /// may differ; set it to make the codebook reproducible.
+    pub seed: Option<u64>,
 }
 
 impl From<&PQBuildParams> for crate::pb::vector_index_details::ProductQuantization {
@@ -65,6 +70,7 @@ impl Default for PQBuildParams {
             kmeans_redos: 1,
             codebook: None,
             sample_rate: 256,
+            seed: None,
         }
     }
 }
@@ -168,6 +174,12 @@ impl PQBuildParams {
                     self.kmeans_redos,
                     distance_type,
                 );
+                // Sub-vectors train independently; derive a distinct but
+                // reproducible seed per sub-vector from the one build seed.
+                let params = match self.seed {
+                    Some(seed) => params.with_seed(seed.wrapping_add(sub_vec_idx as u64)),
+                    None => params,
+                };
                 train_kmeans::<T>(
                     &sub_vec,
                     params,

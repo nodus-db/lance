@@ -53,6 +53,7 @@ impl StreamingCoresetAlgorithm for HammingCoresetAlgorithm {
         data: &FixedSizeListArray,
         local_k: usize,
         max_iters: usize,
+        _seed: Option<u64>,
         on_progress: KMeansProgressCallback,
     ) -> Result<()> {
         streaming_hamming::append_local_coreset(coreset, data, local_k, max_iters, on_progress)

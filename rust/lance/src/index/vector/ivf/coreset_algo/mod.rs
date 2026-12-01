@@ -43,6 +43,7 @@ pub(in crate::index::vector::ivf) trait StreamingCoresetAlgorithm:
         data: &FixedSizeListArray,
         local_k: usize,
         max_iters: usize,
+        seed: Option<u64>,
         on_progress: KMeansProgressCallback,
     ) -> Result<()>;
 

@@ -2309,8 +2309,12 @@ pub async fn train_ivf_model_from_sample(
 
     diag_training("ivf_training", &training_data);
     eprintln!(
-        "LANCE-DIAG ivf_params seed={:?} partitions={:?} sample_rate={}",
-        params.seed, params.num_partitions, params.sample_rate
+        "LANCE-DIAG ivf_params dataset={} column={column} rows={} seed={:?} partitions={:?} sample_rate={}",
+        dataset.uri(),
+        dataset.count_rows(None).await.unwrap_or(0),
+        params.seed,
+        params.num_partitions,
+        params.sample_rate
     );
     info!("Start to train IVF model");
     let start = std::time::Instant::now();
@@ -6104,6 +6108,17 @@ async fn train_streaming_ivf_model(
         )
         .await;
     }
+    if std::env::var_os("LANCE_INDEX_DIAG").is_some() {
+        eprintln!(
+            "LANCE-DIAG streaming_ivf dataset={} column={column} rows={} seed={:?} partitions={:?} sample_rate={} streaming_sample_rate={:?}",
+            dataset.uri(),
+            dataset.count_rows(None).await.unwrap_or(0),
+            params.seed,
+            params.num_partitions,
+            params.sample_rate,
+            params.streaming_sample_rate
+        );
+    }
     let streaming_sample_rate = params.streaming_sample_rate.unwrap();
     let total_sample_rate = params.sample_rate;
     let mut remaining_sample_rate = total_sample_rate;
@@ -6151,6 +6166,7 @@ async fn train_streaming_ivf_model(
                 None,
             )
             .await?;
+            diag_training("streaming_chunk", &training_data);
             if training_data.len() < num_partitions {
                 return Err(Error::index(format!(
                     "Not enough training vectors for streaming IVF. Requires at least {} rows but sampled {} rows",

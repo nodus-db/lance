@@ -2309,12 +2309,8 @@ pub async fn train_ivf_model_from_sample(
 
     diag_training("ivf_training", &training_data);
     eprintln!(
-        "LANCE-DIAG ivf_params dataset={} column={column} rows={} seed={:?} partitions={:?} sample_rate={}",
-        dataset.uri(),
-        dataset.count_rows(None).await.unwrap_or(0),
-        params.seed,
-        params.num_partitions,
-        params.sample_rate
+        "LANCE-DIAG ivf_params seed={:?} partitions={:?} sample_rate={}",
+        params.seed, params.num_partitions, params.sample_rate
     );
     info!("Start to train IVF model");
     let start = std::time::Instant::now();

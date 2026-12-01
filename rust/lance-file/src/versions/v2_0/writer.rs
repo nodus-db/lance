@@ -640,7 +640,7 @@ impl Writer {
         Ok(pb::FileDescriptor {
             schema: Some(pb::Schema {
                 fields: fields_with_meta.fields.0,
-                metadata: fields_with_meta.metadata,
+                metadata: fields_with_meta.metadata.into_iter().collect(),
             }),
             length: num_rows,
         })

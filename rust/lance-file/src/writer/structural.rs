@@ -824,7 +824,7 @@ fn make_file_descriptor(schema: &Schema, num_rows: u64) -> Result<pb::FileDescri
     Ok(pb::FileDescriptor {
         schema: Some(pb::Schema {
             fields: fields_with_meta.fields.0,
-            metadata: fields_with_meta.metadata,
+            metadata: fields_with_meta.metadata.into_iter().collect(),
         }),
         length: num_rows,
     })

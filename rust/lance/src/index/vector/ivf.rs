@@ -2314,10 +2314,12 @@ pub async fn train_ivf_model_from_sample(
     let training_data = filter_finite_training_data(training_data)?;
 
     diag_training("ivf_training", &training_data);
-    eprintln!(
-        "LANCE-DIAG ivf_params seed={:?} partitions={:?} sample_rate={}",
-        params.seed, params.num_partitions, params.sample_rate
-    );
+    if std::env::var_os("LANCE_INDEX_DIAG").is_some() {
+        eprintln!(
+            "LANCE-DIAG ivf_params seed={:?} partitions={:?} sample_rate={}",
+            params.seed, params.num_partitions, params.sample_rate
+        );
+    }
     info!("Start to train IVF model");
     let start = std::time::Instant::now();
     let ivf = train_ivf_model(

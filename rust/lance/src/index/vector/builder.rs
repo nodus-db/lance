@@ -831,7 +831,7 @@ impl<S: IvfSubIndex + 'static, Q: Quantization + 'static> IvfIndexBuilder<S, Q> 
                         ivf_params.num_partitions
                     );
                 }
-                super::build_ivf_model(
+                let ivf = super::build_ivf_model(
                     dataset,
                     &self.column,
                     dim,
@@ -840,7 +840,26 @@ impl<S: IvfSubIndex + 'static, Q: Quantization + 'static> IvfIndexBuilder<S, Q> 
                     self.fragment_filter.as_deref(),
                     self.progress.clone(),
                 )
-                .await
+                .await?;
+                if std::env::var_os("LANCE_INDEX_DIAG").is_some() {
+                    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+                    if let Some(values) = ivf
+                        .centroids_array()
+                        .and_then(|c| c.values().as_any().downcast_ref::<arrow_array::Float32Array>())
+                    {
+                        for v in values.values().as_ref() {
+                            for b in v.to_bits().to_le_bytes() {
+                                h ^= b as u64;
+                                h = h.wrapping_mul(0x0000_0100_0000_01b3);
+                            }
+                        }
+                    }
+                    eprintln!(
+                        "LANCE-DIAG ivf_centroids partitions={} f32hash={h:016x}",
+                        ivf.num_partitions()
+                    );
+                }
+                Ok(ivf)
             }
         }
     }
@@ -2257,6 +2276,9 @@ impl PartitionAdjuster<'_> {
                 num_rows += source.index.partition_size(partition);
             }
             partition_sizes.push(num_rows);
+        }
+        if std::env::var_os("LANCE_INDEX_DIAG").is_some() {
+            eprintln!("LANCE-DIAG partition_sizes={partition_sizes:?}");
         }
         let (splits, joins) = plan_partition_adjustment(&partition_sizes, target_partition_size);
         Ok(PartitionAdjustmentPlan {

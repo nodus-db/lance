@@ -635,9 +635,19 @@ impl<S: IvfSubIndex + 'static, Q: Quantization + 'static> IvfIndexBuilder<S, Q> 
         let (Some(ivf), Some(reader)) = (self.ivf.as_ref(), self.shuffle_reader.as_ref()) else {
             return Ok(0);
         };
-        (0..ivf.num_partitions()).try_fold(0, |total, partition| {
-            Ok(total + reader.partition_size(partition)?)
-        })
+        (0..ivf.num_partitions())
+            .try_fold(0, |total, partition| {
+                Ok(total + reader.partition_size(partition)?)
+            })
+            .map(|total: usize| {
+                if std::env::var_os("LANCE_INDEX_DIAG").is_some() {
+                    let sizes: Vec<usize> = (0..ivf.num_partitions())
+                        .map(|p| reader.partition_size(p).unwrap_or(usize::MAX))
+                        .collect();
+                    eprintln!("LANCE-DIAG partition_sizes={sizes:?} total={total}");
+                }
+                total
+            })
     }
 
     /// Remap through an in-memory mapping (the legacy entry point). The
@@ -843,10 +853,11 @@ impl<S: IvfSubIndex + 'static, Q: Quantization + 'static> IvfIndexBuilder<S, Q> 
                 .await?;
                 if std::env::var_os("LANCE_INDEX_DIAG").is_some() {
                     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-                    if let Some(values) = ivf
-                        .centroids_array()
-                        .and_then(|c| c.values().as_any().downcast_ref::<arrow_array::Float32Array>())
-                    {
+                    if let Some(values) = ivf.centroids_array().and_then(|c| {
+                        c.values()
+                            .as_any()
+                            .downcast_ref::<arrow_array::Float32Array>()
+                    }) {
                         for v in values.values().as_ref() {
                             for b in v.to_bits().to_le_bytes() {
                                 h ^= b as u64;

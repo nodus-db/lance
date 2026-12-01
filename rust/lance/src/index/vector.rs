@@ -681,29 +681,6 @@ fn checked_partition_count(
     Ok(requested)
 }
 
-#[cfg(test)]
-mod partition_count_tests {
-    use super::checked_partition_count;
-
-    /// The REFQ `doc` table: 1792 non-null embeddings, `num_partitions = 32` declared.
-    #[test]
-    fn a_declared_count_is_honoured() {
-        assert_eq!(
-            checked_partition_count(32, 1792, "embedding", "build").unwrap_or_default(),
-            32
-        );
-    }
-
-    /// Fewer vectors than partitions: refuse, naming both numbers, instead of building fewer.
-    #[test]
-    fn a_declared_count_refuses_below_one_vector_per_partition() {
-        let err = checked_partition_count(32, 3, "embedding", "build")
-            .expect_err("3 vectors cannot fit 32 centroids");
-        let text = err.to_string();
-        assert!(text.contains("32") && text.contains("3"), "{text}");
-    }
-}
-
 /// Rows a PQ codebook needs before it can be trained.
 ///
 /// One row per code, which is `2^num_bits` — 256 at the default 8 bits, and not

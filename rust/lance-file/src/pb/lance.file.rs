@@ -19,9 +19,9 @@ pub struct Schema {
     #[prost(message, repeated, tag = "1")]
     pub fields: ::prost::alloc::vec::Vec<Field>,
     /// Schema metadata.
-    #[prost(map = "string, bytes", tag = "5")]
+    #[prost(btree_map = "string, bytes", tag = "5")]
     pub metadata:
-        ::std::collections::HashMap<::prost::alloc::string::String, ::prost::alloc::vec::Vec<u8>>,
+        ::std::collections::BTreeMap<::prost::alloc::string::String, ::prost::alloc::vec::Vec<u8>>,
 }
 /// Metadata of one Lance file.
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -151,9 +151,9 @@ pub struct Field {
     #[prost(bool, tag = "6")]
     pub nullable: bool,
     /// optional field metadata (e.g. extension type name/parameters)
-    #[prost(map = "string, bytes", tag = "10")]
+    #[prost(btree_map = "string, bytes", tag = "10")]
     pub metadata:
-        ::std::collections::HashMap<::prost::alloc::string::String, ::prost::alloc::vec::Vec<u8>>,
+        ::std::collections::BTreeMap<::prost::alloc::string::String, ::prost::alloc::vec::Vec<u8>>,
     #[prost(bool, tag = "12")]
     pub unenforced_primary_key: bool,
     /// Position of this field in the primary key (1-based).

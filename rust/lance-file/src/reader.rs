@@ -1084,7 +1084,7 @@ impl FileReader {
         let num_rows = file_descriptor.length;
         let fields_with_meta = FieldsWithMeta {
             fields: Fields(pb_schema.fields),
-            metadata: pb_schema.metadata,
+            metadata: pb_schema.metadata.into_iter().collect(),
         };
         let schema = Schema::try_from(fields_with_meta)?;
         Ok((num_rows, schema))

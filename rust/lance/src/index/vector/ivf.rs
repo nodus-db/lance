@@ -2307,6 +2307,11 @@ pub async fn train_ivf_model_from_sample(
     // Normalization can produce non-finite values, so filter after preprocessing.
     let training_data = filter_finite_training_data(training_data)?;
 
+    diag_training("ivf_training", &training_data);
+    eprintln!(
+        "LANCE-DIAG ivf_params seed={:?} partitions={:?} sample_rate={}",
+        params.seed, params.num_partitions, params.sample_rate
+    );
     info!("Start to train IVF model");
     let start = std::time::Instant::now();
     let ivf = train_ivf_model(
@@ -6206,6 +6211,32 @@ async fn train_streaming_ivf_model(
     );
 
     Ok(ivf_model)
+}
+
+/// REFQ-DIAG (temporary, `LANCE_INDEX_DIAG=1`): the exact bytes a training step consumes, so two
+/// builds of the same data can be compared draw-for-draw.
+fn diag_training(tag: &str, data: &FixedSizeListArray) {
+    if std::env::var_os("LANCE_INDEX_DIAG").is_none() {
+        return;
+    }
+    let values = data.values();
+    let (n, hash) = match values.as_any().downcast_ref::<Float32Array>() {
+        Some(a) => {
+            let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+            for v in a.values().as_ref() {
+                for b in v.to_bits().to_le_bytes() {
+                    h ^= b as u64;
+                    h = h.wrapping_mul(0x0000_0100_0000_01b3);
+                }
+            }
+            (a.len(), h)
+        }
+        None => (values.len(), 0),
+    };
+    eprintln!(
+        "LANCE-DIAG {tag} rows={} values={n} f32hash={hash:016x}",
+        data.len()
+    );
 }
 
 /// Train IVF partitions using kmeans.

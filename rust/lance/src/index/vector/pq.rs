@@ -661,6 +661,28 @@ pub async fn build_pq_model_in_fragments(
         )));
     }
 
+    // REFQ-DIAG (temporary, `LANCE_INDEX_DIAG=1`): the exact bytes the PQ training consumes.
+    if std::env::var_os("LANCE_INDEX_DIAG").is_some() {
+        let values = training_data.values();
+        let (n, hash) = match values.as_any().downcast_ref::<Float32Array>() {
+            Some(a) => {
+                let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+                for v in a.values().as_ref() {
+                    for b in v.to_bits().to_le_bytes() {
+                        h ^= b as u64;
+                        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+                    }
+                }
+                (a.len(), h)
+            }
+            None => (values.len(), 0),
+        };
+        eprintln!(
+            "LANCE-DIAG pq_training rows={} values={n} f32hash={hash:016x} seed={:?}",
+            training_data.len(),
+            params.seed
+        );
+    }
     info!("Start train PQ: params={:#?}", params);
     let pq = ProductQuantizer::build(&training_data, DistanceType::L2, params)?;
     info!("Trained PQ in: {} seconds", start.elapsed().as_secs_f32());

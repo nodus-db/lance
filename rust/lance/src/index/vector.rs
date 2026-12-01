@@ -649,71 +649,59 @@ fn is_multivector(dataset: &Dataset, column: &str) -> Result<bool> {
     Ok(matches!(vector_type, DataType::List(_)))
 }
 
-/// The partition count a whole-table build can train.
+/// The partition count a whole-table build trains: the count it was asked for.
 ///
-/// A partition's centroid is what search ranks to choose partitions, so one
-/// built from a handful of vectors prunes nothing while still paying the
-/// quantizer's precision loss. The vectors available therefore cap the count,
-/// at `vectors_per_partition` each.
-async fn supported_num_partitions(
+/// A declared count is the caller's; silently training fewer makes the index answer partitions that
+/// the plan of a query does not expect, and the only trace of it was a log line. The build therefore
+/// honours it and refuses, typed, when the column cannot supply one trainable vector per partition.
+async fn declared_num_partitions(
     dataset: &Dataset,
     column: &str,
-    stages: &[StageParams],
     requested: usize,
     mode: &str,
 ) -> Result<usize> {
     let total = dataset.count_rows(None).await?;
-    let enough = vectors_for_partitions(stages, requested);
-    let vectors = count_trainable_vectors(dataset, column, total, enough).await?;
-    if vectors >= enough {
-        return Ok(requested);
-    }
+    let vectors = count_trainable_vectors(dataset, column, total, requested).await?;
+    checked_partition_count(requested, vectors, column, mode)
+}
 
-    let supported = match vectors_per_partition(stages) {
-        Some(target) => requested.min(recommended_num_partitions(vectors, target)),
-        None => requested.min(vectors).max(1),
-    };
-    if supported < requested {
-        log::warn!(
-            "{mode}: training {supported} of the {requested} requested IVF partitions; \
-             column '{column}' holds {vectors} vectors"
+/// [`declared_num_partitions`]'s decision, over the numbers it read.
+fn checked_partition_count(
+    requested: usize,
+    vectors: usize,
+    column: &str,
+    mode: &str,
+) -> Result<usize> {
+    if vectors < requested {
+        return Err(Error::index(format!(
+            "{mode}: {requested} IVF partitions were declared, but column '{column}' holds {vectors} \
+             trainable vectors: one centroid per partition needs at least one vector"
+        )));
+    }
+    Ok(requested)
+}
+
+#[cfg(test)]
+mod partition_count_tests {
+    use super::checked_partition_count;
+
+    /// The REFQ `doc` table: 1792 non-null embeddings, `num_partitions = 32` declared.
+    #[test]
+    fn a_declared_count_is_honoured() {
+        assert_eq!(
+            checked_partition_count(32, 1792, "embedding", "build").unwrap_or_default(),
+            32
         );
     }
-    Ok(supported)
-}
 
-/// Vectors needed before `partitions` can each train a quantizer of their own.
-///
-/// The upper edge of the reduced-partition band: below this a build trains
-/// fewer partitions than asked for.
-fn vectors_for_partitions(stages: &[StageParams], partitions: usize) -> usize {
-    partitions.saturating_mul(vectors_per_partition(stages).unwrap_or(1))
-}
-
-/// The vectors one partition's centroid should be fitted on, or `None` when the
-/// index stores vectors uncompressed.
-///
-/// A codebook's precision loss is paid on every vector, so a centroid fitted on
-/// a handful prunes nothing and still costs it. Without a codebook there is no
-/// precision to lose, and KMeans needing a vector per centroid is the only
-/// limit.
-fn vectors_per_partition(stages: &[StageParams]) -> Option<usize> {
-    vector_quantizer_minimum_rows(stages)?;
-    // IVF training fits each centroid on `sample_rate` vectors, which is also
-    // where KMeans starts warning (`k * 256` at the default rate). That number
-    // belongs to the IVF stage: an 8-bit codebook holds the same 256 entries by
-    // coincidence, and a 4-bit one asking only 16 vectors per partition would
-    // train centroids that prune nothing.
-    Some(
-        stages
-            .iter()
-            .find_map(|stage| match stage {
-                StageParams::Ivf(ivf) => Some(ivf.sample_rate),
-                _ => None,
-            })
-            .unwrap_or_else(|| IvfBuildParams::default().sample_rate)
-            .max(1),
-    )
+    /// Fewer vectors than partitions: refuse, naming both numbers, instead of building fewer.
+    #[test]
+    fn a_declared_count_refuses_below_one_vector_per_partition() {
+        let err = checked_partition_count(32, 3, "embedding", "build")
+            .expect_err("3 vectors cannot fit 32 centroids");
+        let text = err.to_string();
+        assert!(text.contains("32") && text.contains("3"), "{text}");
+    }
 }
 
 /// Rows a PQ codebook needs before it can be trained.
@@ -809,15 +797,13 @@ async fn prepare_vector_segment_build(
             )));
         }
         (Some(num_partitions), Some(_)) => num_partitions,
-        // A partition's centroid is what search ranks to choose partitions, so
-        // one built from a handful of vectors prunes nothing and still costs
-        // the quantizer's precision. So the vectors available cap how many
-        // partitions a whole-table build trains, at the IVF sample rate each.
+        // A declared count is honoured or refused, never silently reduced; the rows-based
+        // default below applies only when the caller gave no count.
         //
         // A fragment subset keeps the count it was given: the segments of one
         // logical index have to agree on it.
         (Some(requested), None) if fragment_ids.is_none() => {
-            supported_num_partitions(dataset, column, stages, requested, mode).await?
+            declared_num_partitions(dataset, column, requested, mode).await?
         }
         (Some(num_partitions), None) => num_partitions,
         (None, Some(centroids)) => centroids.len(),

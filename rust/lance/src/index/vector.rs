@@ -2461,6 +2461,7 @@ fn derive_ivf_params(ivf_model: &IvfModel) -> IvfBuildParams {
         centroids: ivf_model.centroids.clone().map(Arc::new),
         #[allow(deprecated)]
         retrain: false, // Don't retrain since we have centroids
+        seed: None,
         sample_rate: 256, // Default
         streaming_sample_rate: None,
         streaming_coreset_rate: None,
@@ -2482,6 +2483,7 @@ fn derive_pq_params(pq_quantizer: &ProductQuantizer) -> PQBuildParams {
         max_iters: 50,   // Default
         kmeans_redos: 1, // Default
         codebook: Some(Arc::new(pq_quantizer.codebook.clone())),
+        seed: None,
         sample_rate: 256, // Default
     }
 }

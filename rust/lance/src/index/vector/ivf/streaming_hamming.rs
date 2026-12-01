@@ -452,6 +452,7 @@ pub(super) fn append_local_coreset(
                 sample_rate,
                 max_iters,
                 disable_hierarchical: false,
+                seed: None,
                 on_progress,
             },
         )?;

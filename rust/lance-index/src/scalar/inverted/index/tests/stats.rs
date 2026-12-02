@@ -619,6 +619,78 @@ async fn test_bm25_row_stats_for_terms_records_metadata_cache_stats() {
     assert_eq!(warm.index_cache_hits(), terms.len());
 }
 
+/// `row_keys` lists every row each partition holds a document for, and those
+/// keys are the ones `bm25_row_stats_for_terms` subtracts as `stale_rows`.
+#[tokio::test]
+async fn test_row_keys_lists_every_partitions_rows_as_stale_row_keys() {
+    let tmpdir = TempObjDir::default();
+    let store = Arc::new(LanceIndexStore::new(
+        ObjectStore::local().into(),
+        tmpdir.clone(),
+        Arc::new(LanceCache::no_cache()),
+    ));
+    let fragment1_row7 = (1u64 << 32) | 7;
+    let fragment1_row9 = (1u64 << 32) | 9;
+
+    let mut builder0 = InnerBuilder::new(0, false, TokenSetFormat::default());
+    builder0.tokens.get_or_add("alpha");
+    builder0.posting_lists.push(PostingListBuilder::new(false));
+    builder0.posting_lists[0].add(0, PositionRecorder::Count(1));
+    builder0.posting_lists[0].add(1, PositionRecorder::Count(1));
+    builder0.docs.append(100, 1);
+    builder0.docs.append(101, 1);
+    builder0.write(store.as_ref()).await.unwrap();
+
+    let mut builder1 = InnerBuilder::new(1, false, TokenSetFormat::default());
+    builder1.tokens.get_or_add("alpha");
+    builder1.tokens.get_or_add("beta");
+    builder1.posting_lists.push(PostingListBuilder::new(false));
+    builder1.posting_lists.push(PostingListBuilder::new(false));
+    builder1.posting_lists[0].add(0, PositionRecorder::Count(1));
+    builder1.posting_lists[1].add(0, PositionRecorder::Count(1));
+    builder1.posting_lists[1].add(1, PositionRecorder::Count(1));
+    builder1.docs.append(fragment1_row7, 2);
+    builder1.docs.append(fragment1_row9, 1);
+    builder1.write(store.as_ref()).await.unwrap();
+
+    write_test_metadata(&store, vec![0, 1], InvertedIndexParams::default()).await;
+    let index = InvertedIndex::load(store, None, &LanceCache::no_cache())
+        .await
+        .unwrap();
+    assert_eq!(index.partitions.len(), 2);
+
+    let row_keys = index.row_keys().await.unwrap();
+    assert_eq!(
+        row_keys,
+        RowAddrTreeMap::from_iter([100, 101, fragment1_row7, fragment1_row9]),
+    );
+
+    let terms = ["alpha".to_string(), "beta".to_string()];
+    assert_eq!(
+        index
+            .bm25_row_stats_for_terms(&terms, None, None)
+            .await
+            .unwrap(),
+        (5, 4, vec![3, 2]),
+    );
+    let subset = RowAddrTreeMap::from_iter([101, fragment1_row7]);
+    assert_eq!(
+        index
+            .bm25_row_stats_for_terms(&terms, Some(&subset), None)
+            .await
+            .unwrap(),
+        (2, 2, vec![1, 1]),
+    );
+    assert_eq!(
+        index
+            .bm25_row_stats_for_terms(&terms, Some(&row_keys), None)
+            .await
+            .unwrap(),
+        (0, 0, vec![0, 0]),
+        "subtracting every row the index holds must leave nothing",
+    );
+}
+
 #[tokio::test]
 async fn test_aggregate_corpus_stats_reuses_cached_value() {
     let (index, _counter, _tmpdir) = load_counted_v2_index(100, LanceCache::no_cache()).await;

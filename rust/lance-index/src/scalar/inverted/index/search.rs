@@ -302,6 +302,43 @@ impl InvertedIndex {
         Ok((total_tokens, num_rows, row_freqs))
     }
 
+    /// Every row key this index holds a document for, keyed as the index keys
+    /// them: the row address, or the stable row id on a stable-row-id dataset.
+    ///
+    /// A caller subtracting the rows gone since this segment was built needs the
+    /// segment's own rows, and once the build version's manifest is gone the index
+    /// is the only place left that lists them. The keys are exactly what
+    /// [`Self::bm25_row_stats_for_terms`] accepts as `stale_rows`. The dead slots
+    /// a remapped partition keeps hold no row and are left out.
+    pub async fn row_keys(&self) -> Result<RowAddrTreeMap> {
+        let io_parallelism = self.store.io_parallelism();
+        let futures = self
+            .partitions
+            .iter()
+            .map(|partition| {
+                let partition = partition.clone();
+                async move {
+                    let docs = partition.docs.address_keyed().await?;
+                    Ok::<_, Error>(
+                        (0..docs.len())
+                            .map(|doc_id| docs.row_address(doc_id as u32))
+                            .filter(|&row| row != RowAddress::TOMBSTONE_ROW)
+                            .collect::<RowAddrTreeMap>(),
+                    )
+                }
+            })
+            .collect::<Vec<_>>();
+        let per_partition: Vec<RowAddrTreeMap> = stream::iter(futures)
+            .buffer_unordered(io_parallelism)
+            .try_collect()
+            .await?;
+        let mut rows = RowAddrTreeMap::new();
+        for partition_rows in per_partition {
+            rows |= partition_rows;
+        }
+        Ok(rows)
+    }
+
     /// [`Self::bm25_row_stats_for_terms`] with nothing subtracted.
     async fn bm25_row_stats_for_terms_unrestricted(
         &self,

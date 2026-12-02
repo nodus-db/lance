@@ -691,6 +691,51 @@ async fn test_row_keys_lists_every_partitions_rows_as_stale_row_keys() {
     );
 }
 
+/// A row a fragment-reuse remap deleted keeps its DocId slot (posting lists
+/// key on it positionally) but holds no row, so `row_keys` must leave it out
+/// rather than report the slot's `RowAddress::TOMBSTONE_ROW` as a row key.
+#[tokio::test]
+async fn test_row_keys_omits_rows_a_remap_deleted() {
+    use crate::scalar::lookup_test_util::CompactedToFragmentOne;
+
+    let tmpdir = TempObjDir::default();
+    let store = Arc::new(LanceIndexStore::new(
+        ObjectStore::local().into(),
+        tmpdir.clone(),
+        Arc::new(LanceCache::no_cache()),
+    ));
+    let mut builder = InnerBuilder::new(0, false, TokenSetFormat::default());
+    builder.tokens.get_or_add("alpha");
+    builder.posting_lists.push(PostingListBuilder::new(false));
+    for (doc_id, row) in [100u64, 101, 102].into_iter().enumerate() {
+        builder.posting_lists[0].add(doc_id as u32, PositionRecorder::Count(1));
+        builder.docs.append(row, 1);
+    }
+    builder.write(store.as_ref()).await.unwrap();
+    write_test_metadata(&store, vec![0], InvertedIndexParams::default()).await;
+
+    let remapper: Arc<dyn RowIdRemapper> = Arc::new(CompactedToFragmentOne {
+        deleted: std::collections::HashSet::from([101]),
+    });
+    let index = InvertedIndex::load(store, Some(remapper), &LanceCache::no_cache())
+        .await
+        .unwrap();
+
+    // The deleted row's slot survives as a tombstone, so the filter has
+    // something to drop.
+    let docs = index.partitions[0].docs.address_keyed().await.unwrap();
+    assert_eq!(docs.len(), 3);
+    assert_eq!(docs.row_address(1), RowAddress::TOMBSTONE_ROW);
+
+    assert_eq!(
+        index.row_keys().await.unwrap(),
+        RowAddrTreeMap::from_iter([
+            CompactedToFragmentOne::moved(100),
+            CompactedToFragmentOne::moved(102),
+        ]),
+    );
+}
+
 #[tokio::test]
 async fn test_aggregate_corpus_stats_reuses_cached_value() {
     let (index, _counter, _tmpdir) = load_counted_v2_index(100, LanceCache::no_cache()).await;

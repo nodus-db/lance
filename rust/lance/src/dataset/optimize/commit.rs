@@ -294,8 +294,9 @@ async fn claim_fragment_ids(
 /// fragment-reuse record, ending in the `Rewrite` [`Transaction`] instead of committing it.
 /// `None` when `completed_tasks` is empty (nothing to commit).
 ///
-/// It is not free of commits: unless the index remap is deferred it COMMITS a fragment-id
-/// reservation (`Operation::ReserveFragments`, at the tip, with `options.commit_config()`
+/// It is not free of commits: unless the index remap is deferred with no address-style task it
+/// COMMITS a fragment-id reservation (`Operation::ReserveFragments`, at the tip, with
+/// `options.commit_config()`
 /// retries) before it returns, exactly as [`commit_compaction`] always did; `dataset` is not
 /// moved to that version. A caller that must own every commit uses
 /// [`prepare_compaction_commit_reserved`]. The transaction's `read_version` stays the planning
@@ -318,7 +319,9 @@ pub async fn prepare_compaction_commit(
 
 /// [`prepare_compaction_commit`] without any commit of its own: the fragment ids come from
 /// `reservation`, which must be `Some` exactly when [`plan_compaction_reservation`] returned a
-/// transaction for these tasks and options (and have the size it planned), else `Err`.
+/// transaction for these tasks and options (and have the size it planned), else `Err`. A `Some`
+/// reservation for tasks that need no ids is ignored; only its size is checked, not that it was
+/// planned from these tasks, so the caller must pass the reservation it committed for them.
 pub async fn prepare_compaction_commit_reserved(
     dataset: &mut Dataset,
     completed_tasks: Vec<RewriteResult>,

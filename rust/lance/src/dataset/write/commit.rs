@@ -62,10 +62,18 @@ pub struct CommitBuilder<'a> {
     /// The complete desired clustering definitions list for an `UpdateConfig`
     /// commit; see [`ManifestBuildConfig::clustering_definitions`].
     clustering_definitions: Option<Vec<ClusteringDefinition>>,
+    /// Strict no-rebase mode, see [`CommitBuilder::with_expected_tip`].
+    expected_tip: Option<ExpectedTip>,
 }
 
 /// Default timeout applied to [`CommitBuilder::execute`] when none is set.
 pub const DEFAULT_COMMIT_TIMEOUT: Duration = Duration::from_secs(1800);
+
+#[derive(Debug, Clone, Copy)]
+enum ExpectedTip {
+    ReadVersion,
+    Version(u64),
+}
 
 impl<'a> CommitBuilder<'a> {
     pub fn new(dest: impl Into<WriteDestination<'a>>) -> Self {
@@ -90,6 +98,7 @@ impl<'a> CommitBuilder<'a> {
             deep_clone_files_copied: false,
             inherited_field_ids: false,
             clustering_definitions: None,
+            expected_tip: None,
         }
     }
 
@@ -250,6 +259,24 @@ impl<'a> CommitBuilder<'a> {
     /// If a commit operation fails, it will be retried up to `max_retries` times.
     pub fn with_max_retries(mut self, max_retries: u32) -> Self {
         self.commit_config.num_retries = max_retries;
+        self
+    }
+
+    /// Commit only if the latest version is exactly `tip`, and never rebase over anything
+    /// committed after it: a newer latest version (a compatible append included) is refused
+    /// with a retryable commit conflict and nothing is written. The transaction is still
+    /// conflict-checked against the versions in `(read_version, tip]`. One attempt only:
+    /// `with_max_retries` is ignored, a lost manifest-write race is the same conflict.
+    /// Not supported with [`Self::with_detached`]. **Default is off.**
+    pub fn with_expected_tip(mut self, tip: u64) -> Self {
+        self.expected_tip = Some(ExpectedTip::Version(tip));
+        self
+    }
+
+    /// [`Self::with_expected_tip`] with the transaction's own `read_version` as the tip: commit
+    /// only if nothing at all was committed since the version the transaction read.
+    pub fn with_strict_read_version(mut self) -> Self {
+        self.expected_tip = Some(ExpectedTip::ReadVersion);
         self
     }
 
@@ -521,6 +548,11 @@ impl<'a> CommitBuilder<'a> {
 
         let (manifest, manifest_location) = if let Some(dataset) = dest.dataset() {
             if self.detached {
+                if self.expected_tip.is_some() {
+                    return Err(Error::not_supported_source(
+                        "a strict commit (expected tip) cannot be detached".into(),
+                    ));
+                }
                 if matches!(manifest_naming_scheme, ManifestNamingScheme::V1) {
                     return Err(Error::not_supported_source(
                         "detached commits cannot be used with v1 manifest paths".into(),
@@ -548,6 +580,10 @@ impl<'a> CommitBuilder<'a> {
                     manifest_naming_scheme,
                     self.affected_rows.as_ref(),
                     None,
+                    self.expected_tip.map(|tip| match tip {
+                        ExpectedTip::ReadVersion => transaction.read_version,
+                        ExpectedTip::Version(version) => version,
+                    }),
                 )
                 .await?
             }
@@ -1582,6 +1618,129 @@ mod tests {
             io_stats.read_iops < 10,
             "read_iops = {}; a full listing was likely used",
             io_stats.read_iops
+        );
+    }
+
+    async fn strict_fixture(uri: &str) -> (Arc<Dataset>, RecordBatch) {
+        let schema = Arc::new(ArrowSchema::new(vec![ArrowField::new(
+            "i",
+            DataType::Int32,
+            false,
+        )]));
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![Arc::new(Int32Array::from_iter_values(0..4_i32))],
+        )
+        .unwrap();
+        let dataset = InsertBuilder::new(uri)
+            .execute(vec![batch.clone()])
+            .await
+            .unwrap();
+        (Arc::new(dataset), batch)
+    }
+
+    async fn foreign_append(dataset: &Arc<Dataset>, batch: &RecordBatch) -> Arc<Dataset> {
+        let params = WriteParams {
+            mode: WriteMode::Append,
+            ..Default::default()
+        };
+        Arc::new(
+            InsertBuilder::new(dataset.clone())
+                .with_params(&params)
+                .execute(vec![batch.clone()])
+                .await
+                .unwrap(),
+        )
+    }
+
+    /// Compatible with every concurrent commit.
+    fn reserve(read_version: u64) -> Transaction {
+        Transaction::new(
+            read_version,
+            Operation::ReserveFragments { num_fragments: 1 },
+            None,
+        )
+    }
+
+    fn is_retryable_conflict(err: &lance_core::Error) -> bool {
+        matches!(err, lance_core::Error::RetryableCommitConflict { .. })
+    }
+
+    #[tokio::test]
+    async fn strict_read_version_commits_at_an_unchanged_tip() {
+        let (dataset, _) = strict_fixture("memory://strict_unchanged").await;
+        let committed = CommitBuilder::new(dataset.clone())
+            .with_strict_read_version()
+            .execute(reserve(dataset.manifest().version))
+            .await
+            .unwrap();
+        assert_eq!(committed.manifest().version, 2);
+    }
+
+    #[tokio::test]
+    async fn strict_read_version_refuses_a_moved_tip_over_a_compatible_append() {
+        let (dataset, batch) = strict_fixture("memory://strict_moved").await;
+        foreign_append(&dataset, &batch).await;
+        assert_eq!(dataset.latest_version_id().await.unwrap(), 2);
+
+        let refused = CommitBuilder::new(dataset.clone())
+            .with_strict_read_version()
+            .execute(reserve(1))
+            .await
+            .unwrap_err();
+        assert!(is_retryable_conflict(&refused), "{refused}");
+        assert_eq!(dataset.latest_version_id().await.unwrap(), 2);
+
+        // The same transaction without the strict mode is rebased over the append, as before.
+        let landed = CommitBuilder::new(dataset.clone())
+            .with_max_retries(0)
+            .execute(reserve(1))
+            .await
+            .unwrap();
+        assert_eq!(landed.manifest().version, 3);
+    }
+
+    #[tokio::test]
+    async fn expected_tip_commits_only_at_that_exact_tip() {
+        let (dataset, batch) = strict_fixture("memory://strict_expected_tip").await;
+        let reserved = CommitBuilder::new(dataset.clone())
+            .with_strict_read_version()
+            .execute(reserve(1))
+            .await
+            .unwrap();
+        assert_eq!(reserved.manifest().version, 2);
+        let reserved = Arc::new(reserved);
+        foreign_append(&reserved, &batch).await;
+        assert_eq!(reserved.latest_version_id().await.unwrap(), 3);
+
+        let refused = CommitBuilder::new(reserved.clone())
+            .with_expected_tip(2)
+            .execute(reserve(1))
+            .await
+            .unwrap_err();
+        assert!(is_retryable_conflict(&refused), "{refused}");
+        assert_eq!(reserved.latest_version_id().await.unwrap(), 3);
+
+        let landed = CommitBuilder::new(reserved)
+            .with_expected_tip(3)
+            .execute(reserve(1))
+            .await
+            .unwrap();
+        assert_eq!(landed.manifest().version, 4);
+    }
+
+    #[tokio::test]
+    async fn strict_mode_is_refused_for_a_detached_commit() {
+        let (dataset, _) = strict_fixture("memory://strict_detached").await;
+        let refused = CommitBuilder::new(dataset)
+            .with_detached(true)
+            .with_strict_read_version()
+            .execute(reserve(1))
+            .await
+            .unwrap_err();
+        assert!(
+            refused.to_string().contains("cannot be detached"),
+            "{refused}"
         );
     }
 }

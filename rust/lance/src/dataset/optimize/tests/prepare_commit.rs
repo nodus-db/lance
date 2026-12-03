@@ -163,6 +163,7 @@ async fn reserve_and_prepare(
     let handle = Dataset::open(uri).await.unwrap();
     let plan = plan_compaction_reservation(&handle, &completed, options).expect("ids needed");
     let reserved = CommitBuilder::new(Arc::new(handle))
+        .with_strict_read_version()
         .execute(plan)
         .await
         .unwrap();
@@ -213,8 +214,9 @@ async fn reserved_matches_commit_compaction(indexed: bool) {
     let by_commit = Dataset::open(a.as_str()).await.unwrap();
 
     let (at_reserved, transaction) = reserve_and_prepare(b.as_str(), completed, &options).await;
+    let tip = at_reserved.manifest.version;
     let by_prepare = CommitBuilder::new(at_reserved)
-        .with_max_retries(0)
+        .with_expected_tip(tip)
         .execute(transaction)
         .await
         .unwrap();
@@ -241,21 +243,23 @@ async fn prepare_compaction_reserved_plain_table_matches_commit_compaction() {
     reserved_matches_commit_compaction(false).await;
 }
 
-/// Lance's own conflict rules decide at a moved tip, even with no retries: a compatible commit
-/// that already landed (an append) is rebased over, a conflicting one (a delete in a rewritten
-/// fragment) is refused and leaves the tip alone.
+/// The strict commit (`with_expected_tip` at the reservation) refuses any commit that moved the
+/// tip after the reservation, a compatible append included, and writes nothing. Without the
+/// strict mode Lance rebases the same transaction over the append, as before.
 #[tokio::test]
-async fn prepare_compaction_reserved_over_a_moved_tip_rebases_a_compatible_commit_and_refuses_a_conflicting_one()
- {
+async fn prepare_compaction_reserved_strict_commit_refuses_a_moved_tip() {
     let source = TempStrDir::default();
     let appended = TempStrDir::default();
     let deleted = TempStrDir::default();
     let (completed, options) = staged_table(&source, false).await;
     copy_dir_all(source.std_path(), appended.std_path()).unwrap();
     copy_dir_all(source.std_path(), deleted.std_path()).unwrap();
+    let is_retryable =
+        |err: &lance_core::Error| matches!(err, lance_core::Error::RetryableCommitConflict { .. });
 
     let (at_reserved, transaction) =
         reserve_and_prepare(appended.as_str(), completed.clone(), &options).await;
+    let tip = at_reserved.manifest.version;
     let batch = lance_datagen::gen_batch()
         .col("i", lance_datagen::array::step::<Int32Type>())
         .into_batch_rows(lance_datagen::RowCount::from(8))
@@ -268,6 +272,20 @@ async fn prepare_compaction_reserved_over_a_moved_tip_rebases_a_compatible_commi
         )
         .await
         .unwrap();
+    let refused = CommitBuilder::new(at_reserved.clone())
+        .with_expected_tip(tip)
+        .execute(transaction.clone())
+        .await
+        .unwrap_err();
+    assert!(is_retryable(&refused), "{refused}");
+    assert_eq!(
+        Dataset::open(appended.as_str())
+            .await
+            .unwrap()
+            .manifest
+            .version,
+        other.manifest.version
+    );
     let landed = CommitBuilder::new(at_reserved)
         .with_max_retries(0)
         .execute(transaction)
@@ -278,21 +296,15 @@ async fn prepare_compaction_reserved_over_a_moved_tip_rebases_a_compatible_commi
 
     let (at_reserved, transaction) =
         reserve_and_prepare(deleted.as_str(), completed, &options).await;
+    let tip = at_reserved.manifest.version;
     let mut other = Dataset::open(deleted.as_str()).await.unwrap();
     other.delete("i < 4").await.unwrap();
     let refused = CommitBuilder::new(at_reserved)
-        .with_max_retries(0)
+        .with_expected_tip(tip)
         .execute(transaction)
         .await
         .unwrap_err();
-    assert!(
-        matches!(
-            refused,
-            lance_core::Error::CommitConflict { .. }
-                | lance_core::Error::RetryableCommitConflict { .. }
-        ),
-        "{refused}"
-    );
+    assert!(is_retryable(&refused), "{refused}");
     assert_eq!(
         Dataset::open(deleted.as_str())
             .await

@@ -1779,6 +1779,7 @@ pub(crate) async fn commit_transaction(
     manifest_naming_scheme: ManifestNamingScheme,
     affected_rows: Option<&RowAddrTreeMap>,
     expected_latest_version: Option<u64>,
+    expected_tip: Option<u64>,
 ) -> Result<(Manifest, ManifestLocation)> {
     dataset.ensure_branch_exists().await?;
     // Note: object_store has been configured with WriteParams, but dataset.object_store.as_ref()
@@ -1800,7 +1801,8 @@ pub(crate) async fn commit_transaction(
     // If num_retries is zero, we are in "strict overwrite" mode.
     // Strict overwrites are not subject to any sort of automatic conflict resolution.
     let strict_overwrite = matches!(transaction.operation, Operation::Overwrite { .. })
-        && commit_config.num_retries == 0;
+        && commit_config.num_retries == 0
+        && expected_tip.is_none();
     let mut dataset =
         if dataset.manifest.version != read_version && (read_version != 0 || strict_overwrite) {
             // If the dataset version is not the same as the read version, we need to
@@ -1832,7 +1834,7 @@ pub(crate) async fn commit_transaction(
     // `transaction`.
     let mut tagged_rewrite = None;
 
-    let num_attempts = if conditional_commit {
+    let num_attempts = if conditional_commit || expected_tip.is_some() {
         1
     } else {
         std::cmp::max(commit_config.num_retries, 1)
@@ -1884,6 +1886,21 @@ pub(crate) async fn commit_transaction(
             let (loaded_dataset, other_transactions) =
                 load_and_sort_new_transactions(&dataset).await?;
             dataset = loaded_dataset;
+            // Strict mode: the tip must be exactly the caller's. Checked on the dataset just
+            // loaded, before any rebase or write, so no foreign commit is rebased over.
+            if let Some(tip) = expected_tip
+                && dataset.manifest.version != tip
+            {
+                return Err(Error::retryable_commit_conflict_source(
+                    tip,
+                    format!(
+                        "latest version advanced from the expected tip {tip} to {} before \
+                         the strict commit",
+                        dataset.manifest.version
+                    )
+                    .into(),
+                ));
+            }
 
             ensure_can_write_manifest(&dataset.manifest)?;
 
@@ -2237,7 +2254,7 @@ pub(crate) async fn commit_transaction(
                             &current_transaction_file,
                         )
                         .await;
-                        if conditional_commit {
+                        if conditional_commit || expected_tip.is_some() {
                             return Err(Error::retryable_commit_conflict_source(
                                 target_version,
                                 Box::new(err),
@@ -4177,6 +4194,7 @@ mod tests {
             &CommitConfig::default(),
             DEFAULT_COMMIT_RETRY_TIMEOUT,
             dataset.manifest_location.naming_scheme,
+            None,
             None,
             None,
         )

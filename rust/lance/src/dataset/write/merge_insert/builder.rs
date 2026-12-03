@@ -246,9 +246,9 @@ impl MergeInsertBuilder {
     }
 
     /// Commit strictly: fail with a retryable commit conflict if anything was committed since the
-    /// dataset version this merge reads (see [`CommitBuilder::with_strict_read_version`]). The
+    /// dataset version this merge reads (see `CommitBuilder::with_strict_read_version`). The
     /// conflict is returned, not retried: `conflict_retries` and `commit_retries` are ignored.
-    /// **Default is off.**
+    /// The data files of the refused attempt are removed. **Default is off.**
     pub fn strict_read_version(&mut self, strict: bool) -> &mut Self {
         self.params.strict_read_version = strict;
         self

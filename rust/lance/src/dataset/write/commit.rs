@@ -736,7 +736,7 @@ pub struct BatchCommitResult {
 #[cfg(test)]
 mod tests {
     use arrow::array::{Int32Array, RecordBatch};
-    use arrow_array::record_batch;
+    use arrow_array::{RecordBatchIterator, record_batch};
     use arrow_schema::{DataType, Field as ArrowField, Schema as ArrowSchema};
 
     use lance_core::utils::tempfile::TempStrDir;
@@ -1791,7 +1791,8 @@ mod tests {
             .execute(staged.transaction)
             .await
             .unwrap_err();
-        // The tip matched: this is the conflict rule, not the tip check.
+        // The tip matched: this is the conflict rule, not the tip check. The staged delete has no
+        // `affected_rows`, so Lance treats two deletes of one fragment as conflicting.
         assert!(is_retryable_conflict(&refused), "{refused}");
         assert!(!refused.to_string().contains("expected tip"), "{refused}");
         assert_eq!(conflicting.latest_version_id().await.unwrap(), 2);

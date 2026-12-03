@@ -1756,4 +1756,152 @@ mod tests {
             .unwrap_err();
         assert!(is_retryable_conflict(&refused), "{refused}");
     }
+
+    /// The tip check is added to Lance's conflict rules, not a replacement: with the tip equal to
+    /// the expected one, the rules still run over `(read_version, tip]`.
+    #[tokio::test]
+    async fn expected_tip_still_applies_the_conflict_rules_over_the_versions_up_to_the_tip() {
+        use crate::dataset::DeleteBuilder;
+
+        let (compatible, batch) = strict_fixture("memory://strict_rules_compatible").await;
+        let staged = DeleteBuilder::new(compatible.clone(), "i < 2")
+            .execute_uncommitted()
+            .await
+            .unwrap();
+        foreign_append(&compatible, &batch).await;
+        let landed = CommitBuilder::new(compatible.clone())
+            .with_expected_tip(2)
+            .execute(staged.transaction)
+            .await
+            .unwrap();
+        assert_eq!(landed.manifest().version, 3);
+
+        let (conflicting, _) = strict_fixture("memory://strict_rules_conflicting").await;
+        let staged = DeleteBuilder::new(conflicting.clone(), "i < 2")
+            .execute_uncommitted()
+            .await
+            .unwrap();
+        DeleteBuilder::new(conflicting.clone(), "i = 1")
+            .execute()
+            .await
+            .unwrap();
+        assert_eq!(conflicting.latest_version_id().await.unwrap(), 2);
+        let refused = CommitBuilder::new(conflicting.clone())
+            .with_expected_tip(2)
+            .execute(staged.transaction)
+            .await
+            .unwrap_err();
+        // The tip matched: this is the conflict rule, not the tip check.
+        assert!(is_retryable_conflict(&refused), "{refused}");
+        assert!(!refused.to_string().contains("expected tip"), "{refused}");
+        assert_eq!(conflicting.latest_version_id().await.unwrap(), 2);
+    }
+
+    #[tokio::test]
+    async fn strict_delete_commits_at_an_unchanged_tip_and_refuses_a_moved_one() {
+        use crate::dataset::DeleteBuilder;
+
+        let (dataset, batch) = strict_fixture("memory://strict_delete").await;
+        let landed = DeleteBuilder::new(dataset.clone(), "i = 0")
+            .strict_read_version(true)
+            .execute()
+            .await
+            .unwrap();
+        assert_eq!(landed.new_dataset.manifest().version, 2);
+
+        foreign_append(&dataset, &batch).await;
+        assert_eq!(dataset.latest_version_id().await.unwrap(), 3);
+        let refused = DeleteBuilder::new(landed.new_dataset.clone(), "i = 1")
+            .strict_read_version(true)
+            .execute()
+            .await
+            .unwrap_err();
+        assert!(is_retryable_conflict(&refused), "{refused}");
+        assert_eq!(dataset.latest_version_id().await.unwrap(), 3);
+
+        // Not strict: the same stale handle is rebased over the append, as before.
+        let rebased = DeleteBuilder::new(landed.new_dataset.clone(), "i = 1")
+            .conflict_retries(0)
+            .execute()
+            .await
+            .unwrap();
+        assert_eq!(rebased.new_dataset.manifest().version, 4);
+    }
+
+    #[tokio::test]
+    async fn strict_update_commits_at_an_unchanged_tip_and_refuses_a_moved_one() {
+        use crate::dataset::UpdateBuilder;
+
+        let (dataset, batch) = strict_fixture("memory://strict_update").await;
+        let landed = UpdateBuilder::new(dataset.clone())
+            .update_where("i = 0")
+            .unwrap()
+            .set("i", "10")
+            .unwrap()
+            .strict_read_version(true)
+            .build()
+            .unwrap()
+            .execute()
+            .await
+            .unwrap();
+        assert_eq!(landed.new_dataset.manifest().version, 2);
+
+        foreign_append(&dataset, &batch).await;
+        let stale = landed.new_dataset.clone();
+        let refused = UpdateBuilder::new(stale.clone())
+            .update_where("i = 1")
+            .unwrap()
+            .set("i", "11")
+            .unwrap()
+            .strict_read_version(true)
+            .build()
+            .unwrap()
+            .execute()
+            .await
+            .unwrap_err();
+        assert!(is_retryable_conflict(&refused), "{refused}");
+        assert_eq!(dataset.latest_version_id().await.unwrap(), 3);
+
+        let rebased = UpdateBuilder::new(stale)
+            .update_where("i = 1")
+            .unwrap()
+            .set("i", "11")
+            .unwrap()
+            .conflict_retries(0)
+            .build()
+            .unwrap()
+            .execute()
+            .await
+            .unwrap();
+        assert_eq!(rebased.new_dataset.manifest().version, 4);
+    }
+
+    #[tokio::test]
+    async fn strict_merge_insert_commits_at_an_unchanged_tip_and_refuses_a_moved_one() {
+        use crate::dataset::{MergeInsertBuilder, WhenMatched};
+
+        let (dataset, batch) = strict_fixture("memory://strict_merge").await;
+        let source = || RecordBatchIterator::new(vec![Ok(batch.clone())], batch.schema());
+        let job = |dataset: Arc<Dataset>, strict: bool| {
+            let mut builder = MergeInsertBuilder::try_new(dataset, vec!["i".to_string()]).unwrap();
+            builder
+                .when_matched(WhenMatched::UpdateAll)
+                .strict_read_version(strict);
+            builder.try_build().unwrap()
+        };
+
+        let (landed, _) = job(dataset.clone(), true)
+            .execute_reader(source())
+            .await
+            .unwrap();
+        assert_eq!(landed.manifest().version, 2);
+
+        foreign_append(&dataset, &batch).await;
+        let refused = job(landed.clone(), true)
+            .execute_reader(source())
+            .await
+            .unwrap_err();
+        assert!(is_retryable_conflict(&refused), "{refused}");
+        assert_eq!(dataset.latest_version_id().await.unwrap(), 3);
+    }
 }

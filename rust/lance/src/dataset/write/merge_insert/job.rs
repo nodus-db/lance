@@ -918,6 +918,7 @@ impl MergeInsertJob {
                 0
             },
             retry_timeout: self.params.retry_timeout,
+            strict_read_version: self.params.strict_read_version,
         };
 
         let wrapper = MergeInsertJobWithProvider {
@@ -2125,6 +2126,9 @@ impl RetryExecutor for MergeInsertJobWithProvider {
             CommitBuilder::new(dataset).with_skip_auto_cleanup(self.job.params.skip_auto_cleanup);
         if let Some(commit_retries) = self.job.params.commit_retries {
             commit_builder = commit_builder.with_max_retries(commit_retries);
+        }
+        if self.job.params.strict_read_version {
+            commit_builder = commit_builder.with_strict_read_version();
         }
         if let Some(affected_rows) = data.affected_rows {
             commit_builder = commit_builder.with_affected_rows(affected_rows);

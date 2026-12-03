@@ -15,6 +15,9 @@ use crate::io::commit::{maybe_timeout, timeout_error};
 pub struct RetryConfig {
     pub max_retries: u32,
     pub retry_timeout: Duration,
+    /// The operation commits with `CommitBuilder::with_strict_read_version`; a retryable
+    /// conflict is returned as is, never retried.
+    pub strict_read_version: bool,
 }
 
 impl Default for RetryConfig {
@@ -22,6 +25,7 @@ impl Default for RetryConfig {
         Self {
             max_retries: 10,
             retry_timeout: Duration::from_secs(30),
+            strict_read_version: false,
         }
     }
 }
@@ -70,6 +74,10 @@ pub async fn execute_with_retry<E: RetryExecutor>(
 
         match commit_future.await? {
             Ok(result) => return Ok(result),
+            // Strict: the conflict is the caller's answer, not a reason to re-plan on a newer dataset.
+            Err(e @ Error::RetryableCommitConflict { .. }) if config.strict_read_version => {
+                return Err(e);
+            }
             Err(Error::RetryableCommitConflict { .. }) => {
                 // Check whether we have exhausted our retries *before* we sleep.
                 if backoff.attempt() >= config.max_retries {

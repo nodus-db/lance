@@ -87,6 +87,8 @@ pub struct UpdateBuilder {
     conflict_retries: u32,
     /// Total timeout for retries.
     retry_timeout: Duration,
+    /// See [`UpdateBuilder::strict_read_version`].
+    strict_read_version: bool,
     data_storage_version: Option<LanceFileVersion>,
 }
 
@@ -98,6 +100,7 @@ impl UpdateBuilder {
             updates: HashMap::new(),
             conflict_retries: 10,
             retry_timeout: Duration::from_secs(30),
+            strict_read_version: false,
             data_storage_version: None,
         }
     }
@@ -239,6 +242,14 @@ impl UpdateBuilder {
         self
     }
 
+    /// Commit strictly: fail with a retryable commit conflict if anything was committed since the
+    /// dataset version this update reads (see [`CommitBuilder::with_strict_read_version`]). The
+    /// conflict is returned, not retried: `conflict_retries` is ignored. **Default is off.**
+    pub fn strict_read_version(mut self, strict: bool) -> Self {
+        self.strict_read_version = strict;
+        self
+    }
+
     /// Set the exact V2 data file version for rewritten rows.
     ///
     /// If omitted, the dataset's default write version is used. The default
@@ -287,6 +298,7 @@ impl UpdateBuilder {
             updates: Arc::new(self.updates),
             conflict_retries: self.conflict_retries,
             retry_timeout: self.retry_timeout,
+            strict_read_version: self.strict_read_version,
             write_version,
         })
     }
@@ -316,6 +328,7 @@ pub struct UpdateJob {
     updates: Arc<HashMap<String, Expr>>,
     conflict_retries: u32,
     retry_timeout: Duration,
+    strict_read_version: bool,
     write_version: ConcreteFileVersion,
 }
 
@@ -399,6 +412,7 @@ impl UpdateJob {
         let config = RetryConfig {
             max_retries: self.conflict_retries,
             retry_timeout: self.retry_timeout,
+            strict_read_version: self.strict_read_version,
         };
 
         Box::pin(execute_with_retry(self, dataset, config)).await
@@ -735,10 +749,11 @@ impl UpdateJob {
 
         let transaction = Transaction::new(dataset.manifest.version, operation, None);
 
-        let new_dataset = CommitBuilder::new(dataset)
-            .with_affected_rows(update_data.affected_rows)
-            .execute(transaction)
-            .await?;
+        let mut commit = CommitBuilder::new(dataset).with_affected_rows(update_data.affected_rows);
+        if self.strict_read_version {
+            commit = commit.with_strict_read_version();
+        }
+        let new_dataset = commit.execute(transaction).await?;
 
         Ok(UpdateResult {
             new_dataset: Arc::new(new_dataset),

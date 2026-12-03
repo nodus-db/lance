@@ -472,6 +472,8 @@ struct MergeInsertParams {
     source_dedupe_behavior: SourceDedupeBehavior,
     // Number of inner commit retries for manifest version conflicts. Default is 20.
     commit_retries: Option<u32>,
+    // Commit with `CommitBuilder::with_strict_read_version`; a conflict is returned, never retried.
+    strict_read_version: bool,
     // Target base IDs for routing new fragments, mirroring WriteParams::target_bases.
     target_bases: Option<Vec<u32>>,
     // Target base names or path URIs (unresolved), mirroring

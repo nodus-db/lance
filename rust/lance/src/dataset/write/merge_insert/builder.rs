@@ -78,6 +78,7 @@ impl MergeInsertBuilder {
                 write_mode: MergeInsertWriteMode::default(),
                 source_dedupe_behavior: SourceDedupeBehavior::Fail,
                 commit_retries: None,
+                strict_read_version: false,
                 target_bases: None,
                 target_base_names_or_paths: None,
                 target_all_bases: None,
@@ -241,6 +242,15 @@ impl MergeInsertBuilder {
     /// Default: 20
     pub fn commit_retries(&mut self, retries: u32) -> &mut Self {
         self.params.commit_retries = Some(retries);
+        self
+    }
+
+    /// Commit strictly: fail with a retryable commit conflict if anything was committed since the
+    /// dataset version this merge reads (see [`CommitBuilder::with_strict_read_version`]). The
+    /// conflict is returned, not retried: `conflict_retries` and `commit_retries` are ignored.
+    /// **Default is off.**
+    pub fn strict_read_version(&mut self, strict: bool) -> &mut Self {
+        self.params.strict_read_version = strict;
         self
     }
 

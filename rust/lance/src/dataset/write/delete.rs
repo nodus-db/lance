@@ -123,6 +123,7 @@ pub struct DeleteBuilder {
     filter: ExprFilter,
     conflict_retries: u32,
     retry_timeout: Duration,
+    strict_read_version: bool,
 }
 
 impl DeleteBuilder {
@@ -133,6 +134,7 @@ impl DeleteBuilder {
             filter: ExprFilter::Sql(predicate.into()),
             conflict_retries: 10,
             retry_timeout: Duration::from_secs(30),
+            strict_read_version: false,
         }
     }
 
@@ -143,6 +145,7 @@ impl DeleteBuilder {
             filter: ExprFilter::Datafusion(expr),
             conflict_retries: 10,
             retry_timeout: Duration::from_secs(30),
+            strict_read_version: false,
         }
     }
 
@@ -158,16 +161,26 @@ impl DeleteBuilder {
         self
     }
 
+    /// Commit strictly: fail with a retryable commit conflict if anything was committed since the
+    /// dataset version this delete reads (see [`CommitBuilder::with_strict_read_version`]). The
+    /// conflict is returned, not retried: `conflict_retries` is ignored. **Default is off.**
+    pub fn strict_read_version(mut self, strict: bool) -> Self {
+        self.strict_read_version = strict;
+        self
+    }
+
     /// Execute the delete operation
     pub async fn execute(self) -> Result<DeleteResult> {
         let job = DeleteJob {
             dataset: self.dataset.clone(),
             filter: self.filter,
+            strict_read_version: self.strict_read_version,
         };
 
         let config = RetryConfig {
             max_retries: self.conflict_retries,
             retry_timeout: self.retry_timeout,
+            strict_read_version: self.strict_read_version,
         };
 
         execute_with_retry(job, self.dataset, config).await
@@ -203,6 +216,7 @@ impl DeleteBuilder {
         let job = DeleteJob {
             dataset: self.dataset,
             filter: self.filter,
+            strict_read_version: self.strict_read_version,
         };
         let data = job.execute_impl().await?;
         let DeleteData {
@@ -229,6 +243,7 @@ impl DeleteBuilder {
 struct DeleteJob {
     dataset: Arc<Dataset>,
     filter: ExprFilter,
+    strict_read_version: bool,
 }
 
 /// Data returned by delete operation
@@ -366,6 +381,9 @@ impl RetryExecutor for DeleteJob {
 
         if let Some(affected_rows) = affected_rows {
             builder = builder.with_affected_rows(affected_rows);
+        }
+        if self.strict_read_version {
+            builder = builder.with_strict_read_version();
         }
 
         let new_dataset = builder.execute(transaction).await.map(Arc::new)?;
@@ -993,6 +1011,7 @@ mod tests {
         let delete_job = DeleteJob {
             dataset: dataset_arc.clone(),
             filter: ExprFilter::Sql("true".to_string()),
+            strict_read_version: false,
         };
         let delete_data = delete_job.execute_impl().await.unwrap();
 

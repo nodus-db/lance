@@ -1191,6 +1191,7 @@ mod tests {
     mod staged_tagged;
 
     use super::*;
+    use crate::dataset::transaction::Operation;
     use crate::dataset::{ColumnAlteration, WriteMode, WriteParams};
     use crate::index::{DatasetIndexExt, IndexSegment};
     use crate::utils::test::covering;
@@ -5264,5 +5265,133 @@ mod tests {
                         && idx.fragment_bitmap.as_ref().unwrap().len() == 1)
             );
         }
+    }
+
+    async fn staged_btree_segments(uri: &str) -> (Dataset, Vec<IndexMetadata>) {
+        let mut dataset = gen_batch()
+            .col("value", lance_datagen::array::step::<Int32Type>())
+            .into_dataset(uri, FragmentCount::from(4), FragmentRowCount::from(16))
+            .await
+            .unwrap();
+        let params = ScalarIndexParams::for_builtin(lance_index::scalar::BuiltinIndexType::BTree);
+        let mut segments = Vec::new();
+        for fragment in dataset.get_fragments() {
+            segments.push(
+                CreateIndexBuilder::new(&mut dataset, &["value"], IndexType::BTree, &params)
+                    .name("value_btree_segments".to_string())
+                    .fragments(vec![fragment.id() as u32])
+                    .execute_uncommitted()
+                    .await
+                    .unwrap(),
+            );
+        }
+        (dataset, segments)
+    }
+
+    fn segment_identity(segments: &[IndexMetadata]) -> Vec<(Uuid, Option<RoaringBitmap>, u64)> {
+        let mut found = segments
+            .iter()
+            .map(|s| (s.uuid, s.fragment_bitmap.clone(), s.dataset_version))
+            .collect::<Vec<_>>();
+        found.sort_by_key(|(uuid, _, _)| *uuid);
+        found
+    }
+
+    /// The same staged segments committed by `commit_existing_index_segments` on one copy of the
+    /// table and by `prepare_index_segments_commit` + `CommitBuilder` on another leave the same table.
+    #[tokio::test]
+    async fn prepare_index_segments_matches_commit_existing_index_segments() {
+        let source = TempStrDir::default();
+        let a = TempStrDir::default();
+        let b = TempStrDir::default();
+        let (_, segments) = staged_btree_segments(source.as_str()).await;
+        crate::utils::test::copy_dir_all(source.std_path(), a.std_path()).unwrap();
+        crate::utils::test::copy_dir_all(source.std_path(), b.std_path()).unwrap();
+
+        let mut by_commit = Dataset::open(a.as_str()).await.unwrap();
+        by_commit
+            .commit_existing_index_segments("value_btree_segments", "value", segments.clone())
+            .await
+            .unwrap();
+        let by_commit = Dataset::open(a.as_str()).await.unwrap();
+
+        let handle = Dataset::open(b.as_str()).await.unwrap();
+        let transaction = handle
+            .prepare_index_segments_commit("value_btree_segments", "value", segments)
+            .await
+            .unwrap();
+        assert_eq!(transaction.read_version, handle.manifest.version);
+        assert!(matches!(
+            transaction.operation,
+            Operation::CreateIndex { .. }
+        ));
+        let by_prepare = crate::dataset::CommitBuilder::new(Arc::new(handle))
+            .with_max_retries(0)
+            .execute(transaction)
+            .await
+            .unwrap();
+
+        assert_eq!(by_commit.manifest.version, by_prepare.manifest.version);
+        let committed = by_prepare
+            .load_indices_by_name("value_btree_segments")
+            .await
+            .unwrap();
+        assert_eq!(committed.len(), 4);
+        assert_eq!(
+            segment_identity(
+                &by_commit
+                    .load_indices_by_name("value_btree_segments")
+                    .await
+                    .unwrap()
+            ),
+            segment_identity(&committed)
+        );
+    }
+
+    /// A prepared transaction is not rebased behind the caller's back: from a handle behind the
+    /// tip with no retries it is refused, with retries it lands after the racing append.
+    #[tokio::test]
+    async fn prepare_index_segments_is_refused_at_a_moved_tip_with_zero_retries() {
+        let test_dir = TempStrDir::default();
+        let (dataset, segments) = staged_btree_segments(test_dir.as_str()).await;
+        let transaction = dataset
+            .prepare_index_segments_commit("value_btree_segments", "value", segments)
+            .await
+            .unwrap();
+        let tip = dataset.manifest.version;
+        let batch = gen_batch()
+            .col("value", lance_datagen::array::step::<Int32Type>())
+            .into_batch_rows(lance_datagen::RowCount::from(16))
+            .unwrap();
+        let mut other = Dataset::open(test_dir.as_str()).await.unwrap();
+        other
+            .append(
+                RecordBatchIterator::new([Ok(batch.clone())], batch.schema()),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(other.manifest.version, tip + 1);
+
+        let stale = Arc::new(dataset);
+        let refused = crate::dataset::CommitBuilder::new(stale.clone())
+            .with_max_retries(0)
+            .execute(transaction.clone())
+            .await;
+        assert!(refused.is_err());
+        assert_eq!(
+            Dataset::open(test_dir.as_str())
+                .await
+                .unwrap()
+                .manifest
+                .version,
+            tip + 1
+        );
+
+        let landed = crate::dataset::CommitBuilder::new(stale)
+            .execute(transaction)
+            .await
+            .unwrap();
+        assert_eq!(landed.manifest.version, tip + 2);
     }
 }

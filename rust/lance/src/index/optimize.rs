@@ -124,7 +124,7 @@ use super::vector::{
     LogicalVectorIndex, VectorIndexParams, build_vector_model_segment, fresh_vector_segment_params,
 };
 use crate::dataset::Dataset;
-use crate::dataset::transaction::{Operation, TransactionBuilder};
+use crate::dataset::transaction::{Operation, Transaction, TransactionBuilder};
 use crate::{Error, Result};
 
 /// The indices an optimize pass may rewrite: each entry is one index name
@@ -1503,12 +1503,35 @@ pub async fn commit_optimize_indices(
         num_retries: options.max_commit_retries.unwrap_or(default.num_retries),
         ..default
     };
+    let Some(transaction) = prepare_optimize_indices_commit(dataset, results, options).await?
+    else {
+        return Ok(());
+    };
+    dataset
+        .apply_commit(transaction, &Default::default(), &commit_config)
+        .await
+}
+
+/// Everything [`commit_optimize_indices`] does except the commit: validates the results against
+/// the dataset and returns the one `CreateIndex` [`Transaction`] it would commit, with
+/// `read_version` the version the results were planned at. It reads and writes nothing.
+/// `None` exactly where [`commit_optimize_indices`] returns without committing (see its
+/// documentation: no results and no MemWAL catch-up to record, an unsupported fragment reuse
+/// history, a consolidation with nothing left to commit).
+///
+/// The caller commits the transaction, for example with [`crate::dataset::CommitBuilder`];
+/// `options.max_commit_retries` applies only to [`commit_optimize_indices`], not here.
+pub async fn prepare_optimize_indices_commit(
+    dataset: &Dataset,
+    results: Vec<IndexSegmentResult>,
+    options: &OptimizeOptions,
+) -> Result<Option<Transaction>> {
     if results.is_empty() {
         let indices = load_all_indices(dataset).await?;
         if !dataset.mem_wal_catch_up_would_advance(&indices)?
             || has_unsupported_frag_reuse_history(dataset, &indices).await?
         {
-            return Ok(());
+            return Ok(None);
         }
         let transaction = TransactionBuilder::new(
             dataset.manifest.version,
@@ -1519,9 +1542,7 @@ pub async fn commit_optimize_indices(
         )
         .transaction_properties(options.transaction_properties.clone())
         .build();
-        return dataset
-            .apply_commit(transaction, &Default::default(), &commit_config)
-            .await;
+        return Ok(Some(transaction));
     }
     let read_version = results[0].read_version;
     if results
@@ -1537,7 +1558,7 @@ pub async fn commit_optimize_indices(
     let read_version = if consolidate::is_consolidation(options) {
         consolidate::validate_commit(dataset, &planned, &mut results).await?;
         if results.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         dataset.manifest.version
     } else {
@@ -1618,10 +1639,7 @@ pub async fn commit_optimize_indices(
     )
     .transaction_properties(options.transaction_properties.clone())
     .build();
-    dataset
-        .apply_commit(transaction, &Default::default(), &commit_config)
-        .await?;
-    Ok(())
+    Ok(Some(transaction))
 }
 
 #[cfg(test)]
@@ -2161,5 +2179,115 @@ mod tests {
             // only the racing append landed: no rebase, no CreateIndex version
             assert_eq!(ops, ["Append"]);
         }
+    }
+
+    async fn staged_btree_results(
+        uri: &str,
+    ) -> (Dataset, OptimizeOptions, Vec<IndexSegmentResult>) {
+        let mut dataset = write_dataset(uri, 100, 50).await;
+        create_btree_index(&mut dataset).await;
+        append(&mut dataset, 100, 50).await;
+        let options = OptimizeOptions::append();
+        let plan = plan_optimize_indices(&dataset, &options).await.unwrap();
+        let merged = execute_plan(&dataset, &plan).await;
+        assert!(!merged.is_empty());
+        (dataset, options, merged)
+    }
+
+    fn identity(segments: &[IndexMetadata]) -> Vec<(Uuid, Option<RoaringBitmap>, u64)> {
+        let mut found = segments
+            .iter()
+            .map(|s| (s.uuid, s.fragment_bitmap.clone(), s.dataset_version))
+            .collect::<Vec<_>>();
+        found.sort_by_key(|(uuid, _, _)| *uuid);
+        found
+    }
+
+    /// The same staged results committed by `commit_optimize_indices` on one copy of the table
+    /// and by `prepare_optimize_indices_commit` + `CommitBuilder` on another leave the same table.
+    #[tokio::test]
+    async fn prepare_optimize_indices_matches_commit_optimize_indices() {
+        let source = TempStrDir::default();
+        let a = TempStrDir::default();
+        let b = TempStrDir::default();
+        let (_, options, merged) = staged_btree_results(&source).await;
+        crate::utils::test::copy_dir_all(source.std_path(), a.std_path()).unwrap();
+        crate::utils::test::copy_dir_all(source.std_path(), b.std_path()).unwrap();
+
+        let mut by_commit = Dataset::open(&a).await.unwrap();
+        commit_optimize_indices(&mut by_commit, merged.clone(), &options)
+            .await
+            .unwrap();
+        let by_commit = Dataset::open(&a).await.unwrap();
+
+        let handle = Dataset::open(&b).await.unwrap();
+        let transaction = prepare_optimize_indices_commit(&handle, merged, &options)
+            .await
+            .unwrap()
+            .expect("results to commit");
+        assert_eq!(transaction.read_version, handle.manifest.version);
+        assert!(matches!(
+            transaction.operation,
+            Operation::CreateIndex { .. }
+        ));
+        let by_prepare = crate::dataset::CommitBuilder::new(Arc::new(handle))
+            .with_max_retries(0)
+            .execute(transaction)
+            .await
+            .unwrap();
+
+        assert_eq!(by_commit.manifest.version, by_prepare.manifest.version);
+        assert_eq!(
+            by_commit.fragments().as_ref(),
+            by_prepare.fragments().as_ref()
+        );
+        assert_eq!(
+            identity(&segments(&by_commit, SCALAR_INDEX).await),
+            identity(&segments(&by_prepare, SCALAR_INDEX).await)
+        );
+        assert_eq!(
+            coverage(&segments(&by_prepare, SCALAR_INDEX).await),
+            RoaringBitmap::from_iter(0u32..4)
+        );
+        // Nothing left to commit: both entry points say so without a version.
+        assert!(
+            prepare_optimize_indices_commit(&by_prepare, vec![], &options)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    /// A prepared transaction is not rebased behind the caller's back: from a handle behind the
+    /// tip with no retries it is refused, with retries it lands after the racing append.
+    #[tokio::test]
+    async fn prepare_optimize_indices_is_refused_at_a_moved_tip_with_zero_retries() {
+        let test_dir = TempStrDir::default();
+        let (dataset, options, merged) = staged_btree_results(&test_dir).await;
+        let transaction = prepare_optimize_indices_commit(&dataset, merged, &options)
+            .await
+            .unwrap()
+            .expect("results to commit");
+        let tip = dataset.manifest.version;
+        let mut other = Dataset::open(&test_dir).await.unwrap();
+        append(&mut other, 50, 50).await;
+        assert_eq!(other.manifest.version, tip + 1);
+
+        let stale = Arc::new(dataset);
+        let refused = crate::dataset::CommitBuilder::new(stale.clone())
+            .with_max_retries(0)
+            .execute(transaction.clone())
+            .await;
+        assert!(refused.is_err());
+        assert_eq!(
+            Dataset::open(&test_dir).await.unwrap().manifest.version,
+            tip + 1
+        );
+
+        let landed = crate::dataset::CommitBuilder::new(stale)
+            .execute(transaction)
+            .await
+            .unwrap();
+        assert_eq!(landed.manifest.version, tip + 2);
     }
 }

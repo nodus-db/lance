@@ -117,6 +117,23 @@ async fn records_stable_row_id_moves(
     Ok(true)
 }
 
+/// A compaction rewrite ready to commit: what [`prepare_compaction_commit`] returns.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct PreparedCompaction {
+    /// The `Rewrite` transaction. Its `read_version` is the version the tasks were
+    /// planned at. Committing it is the caller's step (for example through
+    /// [`crate::dataset::CommitBuilder`]); [`commit_compaction`] is `apply_commit`
+    /// with this crate's default write configuration and the retries of
+    /// [`CompactionOptions::commit_config`].
+    pub transaction: Transaction,
+    /// The metrics of the tasks the transaction rewrites.
+    pub metrics: CompactionMetrics,
+    /// How many new fragments the transaction adds (for the caller's own failure report:
+    /// after a failed or ambiguous commit those files are left for dataset GC).
+    pub new_fragment_count: usize,
+}
+
 /// Commit the results of file compaction.
 ///
 /// It is not required that all tasks are passed to this method. If some failed,
@@ -129,14 +146,60 @@ async fn records_stable_row_id_moves(
 /// set `defer_index_remap`; either all tasks or none must have recorded them. Tasks
 /// that did not record commit without recording, also on a table that has a fragment
 /// reuse index.
+///
+/// This is [`prepare_compaction_commit`] followed by the commit of its transaction.
 pub async fn commit_compaction(
     dataset: &mut Dataset,
     completed_tasks: Vec<RewriteResult>,
     remap_options: Arc<dyn IndexRemapperOptions>,
     options: &CompactionOptions,
 ) -> Result<CompactionMetrics> {
-    if completed_tasks.is_empty() {
+    let Some(prepared) =
+        prepare_compaction_commit(dataset, completed_tasks, remap_options, options).await?
+    else {
         return Ok(CompactionMetrics::default());
+    };
+    if let Err(e) = dataset
+        .apply_commit(
+            prepared.transaction,
+            &Default::default(),
+            &options.commit_config(),
+        )
+        .await
+    {
+        // RewriteResult is serializable and may be retried after an earlier
+        // ambiguous success. A conflict on this call therefore does not prove
+        // that the rewritten files are unreferenced. Leave them for dataset GC.
+        log::warn!(
+            "Compaction commit failed; leaving {} rewritten fragment(s) in place for GC: {}",
+            prepared.new_fragment_count,
+            e
+        );
+        return Err(e);
+    }
+    Ok(prepared.metrics)
+}
+
+/// Everything [`commit_compaction`] does except the commit of the rewrite: the checks, the
+/// index remapping (which writes the remapped index files), the fragment-id reservation and the
+/// fragment-reuse record, ending in the `Rewrite` [`Transaction`] instead of committing it.
+/// `None` when `completed_tasks` is empty (nothing to commit).
+///
+/// It is not free of commits: for address-style results (an index remapped eagerly) and on a
+/// stable-row-id table it COMMITS a fragment-id reservation (`Operation::ReserveFragments`, at
+/// the tip, with `options.commit_config()` retries) before it returns, exactly as
+/// [`commit_compaction`] always did; `dataset` is not moved to that version. A caller that must
+/// control every commit therefore runs this where it may commit. The transaction's
+/// `read_version` stays the planning version, so committing it later rebases or conflicts
+/// against everything committed since, reservation included.
+pub async fn prepare_compaction_commit(
+    dataset: &mut Dataset,
+    completed_tasks: Vec<RewriteResult>,
+    remap_options: Arc<dyn IndexRemapperOptions>,
+    options: &CompactionOptions,
+) -> Result<Option<PreparedCompaction>> {
+    if completed_tasks.is_empty() {
+        return Ok(None);
     }
 
     // A tagged FRI history stores row translation in the manifest entry and
@@ -574,22 +637,11 @@ pub async fn commit_compaction(
     .transaction_properties(options.transaction_properties.clone())
     .build();
 
-    if let Err(e) = dataset
-        .apply_commit(transaction, &Default::default(), &options.commit_config())
-        .await
-    {
-        // RewriteResult is serializable and may be retried after an earlier
-        // ambiguous success. A conflict on this call therefore does not prove
-        // that the rewritten files are unreferenced. Leave them for dataset GC.
-        log::warn!(
-            "Compaction commit failed; leaving {} rewritten fragment(s) in place for GC: {}",
-            new_fragment_count,
-            e
-        );
-        return Err(e);
-    }
-
-    Ok(metrics)
+    Ok(Some(PreparedCompaction {
+        transaction,
+        metrics,
+        new_fragment_count,
+    }))
 }
 
 /// Materialize the counts the fragment reuse digests and conservation

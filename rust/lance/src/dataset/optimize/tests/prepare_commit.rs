@@ -122,40 +122,145 @@ async fn prepare_compaction_matches_commit_compaction() {
     );
 }
 
-/// A prepared rewrite is not rebased behind the caller's back: committed from a handle that is
-/// behind the tip with no retries it is refused, with retries it lands next to the append.
-#[tokio::test]
-async fn prepare_compaction_is_refused_at_a_moved_tip_with_zero_retries() {
-    let dir = TempStrDir::default();
-    let uri = dir.as_str();
-    let dataset = lance_datagen::gen_batch()
+async fn staged_table(dir: &TempStrDir, indexed: bool) -> (Vec<RewriteResult>, CompactionOptions) {
+    let mut dataset = lance_datagen::gen_batch()
         .col("i", lance_datagen::array::step::<Int32Type>())
-        .into_dataset(uri, FragmentCount::from(4), FragmentRowCount::from(8))
+        .into_dataset(
+            dir.as_str(),
+            FragmentCount::from(4),
+            FragmentRowCount::from(8),
+        )
         .await
         .unwrap();
+    if indexed {
+        dataset
+            .create_index(
+                &["i"],
+                IndexType::Scalar,
+                Some("i_idx".into()),
+                &lance_index::scalar::ScalarIndexParams::default(),
+                false,
+            )
+            .await
+            .unwrap();
+    }
     let options = CompactionOptions {
         target_rows_per_fragment: 16,
         ..Default::default()
     };
     let completed = execute_compaction_plan(&dataset, &options).await;
-    let mut handle = Dataset::open(uri).await.unwrap();
-    let prepared = prepare_compaction_commit(
-        &mut handle,
+    assert!(!completed.is_empty());
+    (completed, options)
+}
+
+/// The caller-owned flow: plan the reservation, commit it, prepare from it. Returns the handle at
+/// the reservation and the `Rewrite` transaction; nothing but the reservation is committed.
+async fn reserve_and_prepare(
+    uri: &str,
+    completed: Vec<RewriteResult>,
+    options: &CompactionOptions,
+) -> (Arc<Dataset>, Transaction) {
+    let handle = Dataset::open(uri).await.unwrap();
+    let plan = plan_compaction_reservation(&handle, &completed, options).expect("ids needed");
+    let reserved = CommitBuilder::new(Arc::new(handle))
+        .execute(plan)
+        .await
+        .unwrap();
+    let reservation = CompactionReservation::from_committed(&reserved)
+        .await
+        .unwrap();
+    let mut at_reserved = reserved;
+    let prepared = prepare_compaction_commit_reserved(
+        &mut at_reserved,
         completed,
         Arc::new(DatasetIndexRemapperOptions::default()),
-        &options,
+        options,
+        Some(reservation),
     )
     .await
     .unwrap()
     .expect("tasks to commit");
-    assert_eq!(handle.manifest.version, 1);
+    // The prepare wrote no Lance version of its own.
+    assert_eq!(
+        Dataset::open(uri).await.unwrap().manifest.version,
+        reservation_version(&at_reserved)
+    );
+    (Arc::new(at_reserved), prepared.transaction)
+}
 
-    // Another writer moves the tip with a commit that does not conflict with the rewrite.
+fn reservation_version(dataset: &Dataset) -> u64 {
+    dataset.manifest.version
+}
+
+/// The caller-owned flow leaves the same table as `commit_compaction`, with and without an index.
+async fn reserved_matches_commit_compaction(indexed: bool) {
+    let source = TempStrDir::default();
+    let a = TempStrDir::default();
+    let b = TempStrDir::default();
+    let (completed, options) = staged_table(&source, indexed).await;
+    copy_dir_all(source.std_path(), a.std_path()).unwrap();
+    copy_dir_all(source.std_path(), b.std_path()).unwrap();
+
+    let mut handle = Dataset::open(a.as_str()).await.unwrap();
+    commit_compaction(
+        &mut handle,
+        completed.clone(),
+        Arc::new(DatasetIndexRemapperOptions::default()),
+        &options,
+    )
+    .await
+    .unwrap();
+    let by_commit = Dataset::open(a.as_str()).await.unwrap();
+
+    let (at_reserved, transaction) = reserve_and_prepare(b.as_str(), completed, &options).await;
+    let by_prepare = CommitBuilder::new(at_reserved)
+        .with_max_retries(0)
+        .execute(transaction)
+        .await
+        .unwrap();
+
+    assert_eq!(by_commit.manifest.version, by_prepare.manifest.version);
+    assert_eq!(
+        by_commit.fragments().as_ref(),
+        by_prepare.fragments().as_ref()
+    );
+    assert_eq!(
+        sorted_indices(&by_commit).await,
+        sorted_indices(&by_prepare).await
+    );
+    assert_eq!(rows(&by_commit).await, rows(&by_prepare).await);
+}
+
+#[tokio::test]
+async fn prepare_compaction_reserved_matches_commit_compaction() {
+    reserved_matches_commit_compaction(true).await;
+}
+
+#[tokio::test]
+async fn prepare_compaction_reserved_plain_table_matches_commit_compaction() {
+    reserved_matches_commit_compaction(false).await;
+}
+
+/// Lance's own conflict rules decide at a moved tip, even with no retries: a compatible commit
+/// that already landed (an append) is rebased over, a conflicting one (a delete in a rewritten
+/// fragment) is refused and leaves the tip alone.
+#[tokio::test]
+async fn prepare_compaction_reserved_over_a_moved_tip_rebases_a_compatible_commit_and_refuses_a_conflicting_one()
+ {
+    let source = TempStrDir::default();
+    let appended = TempStrDir::default();
+    let deleted = TempStrDir::default();
+    let (completed, options) = staged_table(&source, false).await;
+    copy_dir_all(source.std_path(), appended.std_path()).unwrap();
+    copy_dir_all(source.std_path(), deleted.std_path()).unwrap();
+
+    let (at_reserved, transaction) =
+        reserve_and_prepare(appended.as_str(), completed.clone(), &options).await;
     let batch = lance_datagen::gen_batch()
         .col("i", lance_datagen::array::step::<Int32Type>())
         .into_batch_rows(lance_datagen::RowCount::from(8))
         .unwrap();
-    let mut other = Dataset::open(uri).await.unwrap();
+    let mut other = Dataset::open(appended.as_str()).await.unwrap();
     other
         .append(
             RecordBatchIterator::new([Ok(batch.clone())], batch.schema()),
@@ -163,20 +268,60 @@ async fn prepare_compaction_is_refused_at_a_moved_tip_with_zero_retries() {
         )
         .await
         .unwrap();
-    assert_eq!(other.manifest.version, 2);
-
-    let stale = Arc::new(handle);
-    let refused = CommitBuilder::new(stale.clone())
+    let landed = CommitBuilder::new(at_reserved)
         .with_max_retries(0)
-        .execute(prepared.transaction.clone())
-        .await;
-    assert!(refused.is_err());
-    assert_eq!(Dataset::open(uri).await.unwrap().manifest.version, 2);
-
-    let landed = CommitBuilder::new(stale)
-        .execute(prepared.transaction)
+        .execute(transaction)
         .await
         .unwrap();
-    assert_eq!(landed.manifest.version, 3);
+    assert_eq!(landed.manifest.version, other.manifest.version + 1);
     assert_eq!(landed.count_rows(None).await.unwrap(), 40);
+
+    let (at_reserved, transaction) =
+        reserve_and_prepare(deleted.as_str(), completed, &options).await;
+    let mut other = Dataset::open(deleted.as_str()).await.unwrap();
+    other.delete("i < 4").await.unwrap();
+    let refused = CommitBuilder::new(at_reserved)
+        .with_max_retries(0)
+        .execute(transaction)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            lance_core::Error::CommitConflict { .. }
+                | lance_core::Error::RetryableCommitConflict { .. }
+        ),
+        "{refused}"
+    );
+    assert_eq!(
+        Dataset::open(deleted.as_str())
+            .await
+            .unwrap()
+            .manifest
+            .version,
+        other.manifest.version
+    );
+}
+
+/// Results that need fragment ids are refused without a reservation, and nothing is planned for
+/// no results.
+#[tokio::test]
+async fn prepare_compaction_reserved_without_a_reservation_is_refused() {
+    let dir = TempStrDir::default();
+    let (completed, options) = staged_table(&dir, false).await;
+    let mut handle = Dataset::open(dir.as_str()).await.unwrap();
+    assert!(plan_compaction_reservation(&handle, &[], &options).is_none());
+    let err = prepare_compaction_commit_reserved(
+        &mut handle,
+        completed,
+        Arc::new(DatasetIndexRemapperOptions::default()),
+        &options,
+        None,
+    )
+    .await;
+    assert!(err.is_err());
+    assert_eq!(
+        Dataset::open(dir.as_str()).await.unwrap().manifest.version,
+        1
+    );
 }

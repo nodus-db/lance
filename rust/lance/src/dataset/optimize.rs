@@ -99,7 +99,10 @@ pub(crate) mod execution;
 mod planning;
 pub mod remapping;
 
-pub use commit::{PreparedCompaction, commit_compaction, prepare_compaction_commit};
+pub use commit::{
+    CompactionReservation, PreparedCompaction, commit_compaction, plan_compaction_reservation,
+    prepare_compaction_commit, prepare_compaction_commit_reserved,
+};
 pub use execution::{CompactionMetrics, CompactionTask, RewriteResult};
 use execution::{refuse_stale_output_clustering, rewrite_files};
 use planning::validate_fragment_groups_preserve_index_boundaries;

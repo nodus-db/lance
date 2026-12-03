@@ -180,23 +180,167 @@ pub async fn commit_compaction(
     Ok(prepared.metrics)
 }
 
+/// How many fragment ids `completed_tasks` need under `options`: all new fragments of the
+/// address-style tasks if there are any, else all new fragments unless the index remap is
+/// deferred, else none. The one place both the reservation plan and the prepare body read.
+fn reservation_size(completed_tasks: &[RewriteResult], options: &CompactionOptions) -> usize {
+    let new_fragments = |t: &RewriteResult| t.new_fragments.len();
+    if completed_tasks.iter().any(|t| t.row_addrs.is_some()) {
+        completed_tasks
+            .iter()
+            .filter(|t| t.row_addrs.is_some())
+            .map(new_fragments)
+            .sum()
+    } else if !options.defer_index_remap {
+        completed_tasks.iter().map(new_fragments).sum()
+    } else {
+        0
+    }
+}
+
+/// The fragment ids a committed `ReserveFragments` version claimed for one compaction: what
+/// [`prepare_compaction_commit_reserved`] takes instead of committing a reservation itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CompactionReservation {
+    version: u64,
+    max_fragment_id: u32,
+    num_fragments: u32,
+}
+
+impl CompactionReservation {
+    /// Read the reservation from the handle `CommitBuilder::execute` returned for the
+    /// [`plan_compaction_reservation`] transaction. `Err` if that version is not a
+    /// `ReserveFragments`.
+    pub async fn from_committed(committed: &Dataset) -> Result<Self> {
+        match committed.read_transaction().await?.map(|t| t.operation) {
+            Some(Operation::ReserveFragments { num_fragments }) => Ok(Self {
+                version: committed.manifest.version,
+                max_fragment_id: committed.manifest.max_fragment_id.unwrap_or(0),
+                num_fragments,
+            }),
+            _ => Err(Error::invalid_input(format!(
+                "version {} is not a ReserveFragments commit",
+                committed.manifest.version
+            ))),
+        }
+    }
+}
+
+/// The `ReserveFragments` transaction [`prepare_compaction_commit`] would commit itself, so a
+/// caller that must own every commit commits it, builds a [`CompactionReservation`] from the
+/// result and calls [`prepare_compaction_commit_reserved`]. Nothing is committed here. `None`
+/// when the tasks need no fragment ids (index remap deferred, no address-style task).
+pub fn plan_compaction_reservation(
+    dataset: &Dataset,
+    completed_tasks: &[RewriteResult],
+    options: &CompactionOptions,
+) -> Option<Transaction> {
+    let num_fragments = reservation_size(completed_tasks, options);
+    (num_fragments > 0).then(|| {
+        Transaction::new(
+            dataset.manifest.version,
+            Operation::ReserveFragments {
+                num_fragments: num_fragments as u32,
+            },
+            None,
+        )
+    })
+}
+
+/// Where the new fragments' ids come from: a reservation committed here, or one the caller made.
+enum IdSource {
+    Commit,
+    Reserved(Option<CompactionReservation>),
+}
+
+/// Gives `fragments` their ids; returns the version of the reservation that holds them.
+async fn claim_fragment_ids(
+    dataset: &Dataset,
+    fragments: impl ExactSizeIterator<Item = &mut Fragment>,
+    options: &CompactionOptions,
+    ids: &IdSource,
+) -> Result<u64> {
+    match ids {
+        IdSource::Commit => {
+            reserve_fragment_ids(dataset, fragments, &options.commit_config()).await
+        }
+        IdSource::Reserved(None) => Err(Error::invalid_input(
+            "these compaction results need fragment ids: commit plan_compaction_reservation \
+             first and pass its CompactionReservation"
+                .to_string(),
+        )),
+        IdSource::Reserved(Some(reservation)) => {
+            if reservation.num_fragments as usize != fragments.len() {
+                return Err(Error::invalid_input(format!(
+                    "the reservation holds {} fragment ids, the results need {}",
+                    reservation.num_fragments,
+                    fragments.len()
+                )));
+            }
+            // Same arithmetic as `reserve_fragment_ids`: max_fragment_id is inclusive.
+            let new_max_exclusive = reservation.max_fragment_id + 1;
+            let first = new_max_exclusive - reservation.num_fragments;
+            for (fragment, new_id) in fragments.zip(first..new_max_exclusive) {
+                fragment.id = new_id as u64;
+            }
+            Ok(reservation.version)
+        }
+    }
+}
+
 /// Everything [`commit_compaction`] does except the commit of the rewrite: the checks, the
 /// index remapping (which writes the remapped index files), the fragment-id reservation and the
 /// fragment-reuse record, ending in the `Rewrite` [`Transaction`] instead of committing it.
 /// `None` when `completed_tasks` is empty (nothing to commit).
 ///
-/// It is not free of commits: for address-style results (an index remapped eagerly) and on a
-/// stable-row-id table it COMMITS a fragment-id reservation (`Operation::ReserveFragments`, at
-/// the tip, with `options.commit_config()` retries) before it returns, exactly as
-/// [`commit_compaction`] always did; `dataset` is not moved to that version. A caller that must
-/// control every commit therefore runs this where it may commit. The transaction's
-/// `read_version` stays the planning version, so committing it later rebases or conflicts
-/// against everything committed since, reservation included.
+/// It is not free of commits: unless the index remap is deferred it COMMITS a fragment-id
+/// reservation (`Operation::ReserveFragments`, at the tip, with `options.commit_config()`
+/// retries) before it returns, exactly as [`commit_compaction`] always did; `dataset` is not
+/// moved to that version. A caller that must own every commit uses
+/// [`prepare_compaction_commit_reserved`]. The transaction's `read_version` stays the planning
+/// version, so committing it later rebases over compatible commits and conflicts with the others.
 pub async fn prepare_compaction_commit(
     dataset: &mut Dataset,
     completed_tasks: Vec<RewriteResult>,
     remap_options: Arc<dyn IndexRemapperOptions>,
     options: &CompactionOptions,
+) -> Result<Option<PreparedCompaction>> {
+    prepare_compaction_inner(
+        dataset,
+        completed_tasks,
+        remap_options,
+        options,
+        IdSource::Commit,
+    )
+    .await
+}
+
+/// [`prepare_compaction_commit`] without any commit of its own: the fragment ids come from
+/// `reservation`, which must be `Some` exactly when [`plan_compaction_reservation`] returned a
+/// transaction for these tasks and options (and have the size it planned), else `Err`.
+pub async fn prepare_compaction_commit_reserved(
+    dataset: &mut Dataset,
+    completed_tasks: Vec<RewriteResult>,
+    remap_options: Arc<dyn IndexRemapperOptions>,
+    options: &CompactionOptions,
+    reservation: Option<CompactionReservation>,
+) -> Result<Option<PreparedCompaction>> {
+    prepare_compaction_inner(
+        dataset,
+        completed_tasks,
+        remap_options,
+        options,
+        IdSource::Reserved(reservation),
+    )
+    .await
+}
+
+async fn prepare_compaction_inner(
+    dataset: &mut Dataset,
+    completed_tasks: Vec<RewriteResult>,
+    remap_options: Arc<dyn IndexRemapperOptions>,
+    options: &CompactionOptions,
+    ids: IdSource,
 ) -> Result<Option<PreparedCompaction>> {
     if completed_tasks.is_empty() {
         return Ok(None);
@@ -310,9 +454,8 @@ pub async fn prepare_compaction_commit(
             .collect();
         // A replayed result shares file paths with its earlier commit, so a failed
         // reservation cannot prove the files are unreferenced. Leave them for GC.
-        reserved_version = Some(
-            reserve_fragment_ids(dataset, frags.into_iter(), &options.commit_config()).await?,
-        );
+        reserved_version =
+            Some(claim_fragment_ids(dataset, frags.into_iter(), options, &ids).await?);
     }
 
     let mut rewrite_groups = Vec::with_capacity(completed_tasks.len());
@@ -493,7 +636,7 @@ pub async fn prepare_compaction_commit(
             .flat_map(|group| group.new_fragments.iter_mut())
             .collect::<Vec<_>>();
         // As above, reservation failure does not make replayed files safe to delete.
-        reserve_fragment_ids(dataset, new_fragments.into_iter(), &options.commit_config()).await?;
+        claim_fragment_ids(dataset, new_fragments.into_iter(), options, &ids).await?;
         Vec::new()
     } else {
         Vec::new()

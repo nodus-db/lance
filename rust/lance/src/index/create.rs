@@ -5348,22 +5348,33 @@ mod tests {
         );
     }
 
-    /// A prepared transaction is not rebased behind the caller's back: from a handle behind the
-    /// tip with no retries it is refused, with retries it lands after the racing append.
+    /// Lance's own conflict rules decide at a moved tip, even with no retries: a compatible commit
+    /// that already landed (an append) is rebased over, a conflicting one (the same index name
+    /// committed by another writer) is refused and leaves the tip alone.
     #[tokio::test]
-    async fn prepare_index_segments_is_refused_at_a_moved_tip_with_zero_retries() {
-        let test_dir = TempStrDir::default();
-        let (dataset, segments) = staged_btree_segments(test_dir.as_str()).await;
-        let transaction = dataset
-            .prepare_index_segments_commit("value_btree_segments", "value", segments)
-            .await
-            .unwrap();
-        let tip = dataset.manifest.version;
+    async fn prepare_index_segments_over_a_moved_tip_rebases_a_compatible_commit_and_refuses_a_conflicting_one()
+     {
+        let source = TempStrDir::default();
+        let appended = TempStrDir::default();
+        let raced = TempStrDir::default();
+        let (_, segments) = staged_btree_segments(source.as_str()).await;
+        crate::utils::test::copy_dir_all(source.std_path(), appended.std_path()).unwrap();
+        crate::utils::test::copy_dir_all(source.std_path(), raced.std_path()).unwrap();
+        let prepare = |uri: String, segments: Vec<IndexMetadata>| async move {
+            let handle = Arc::new(Dataset::open(&uri).await.unwrap());
+            let transaction = handle
+                .prepare_index_segments_commit("value_btree_segments", "value", segments)
+                .await
+                .unwrap();
+            (handle, transaction)
+        };
+
+        let (handle, transaction) = prepare(appended.as_str().to_string(), segments.clone()).await;
         let batch = gen_batch()
             .col("value", lance_datagen::array::step::<Int32Type>())
             .into_batch_rows(lance_datagen::RowCount::from(16))
             .unwrap();
-        let mut other = Dataset::open(test_dir.as_str()).await.unwrap();
+        let mut other = Dataset::open(appended.as_str()).await.unwrap();
         other
             .append(
                 RecordBatchIterator::new([Ok(batch.clone())], batch.schema()),
@@ -5371,27 +5382,39 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(other.manifest.version, tip + 1);
-
-        let stale = Arc::new(dataset);
-        let refused = crate::dataset::CommitBuilder::new(stale.clone())
+        let landed = crate::dataset::CommitBuilder::new(handle)
             .with_max_retries(0)
-            .execute(transaction.clone())
-            .await;
-        assert!(refused.is_err());
+            .execute(transaction)
+            .await
+            .unwrap();
+        assert_eq!(landed.manifest.version, other.manifest.version + 1);
+
+        let (handle, transaction) = prepare(raced.as_str().to_string(), segments.clone()).await;
+        let mut other = Dataset::open(raced.as_str()).await.unwrap();
+        other
+            .commit_existing_index_segments("value_btree_segments", "value", segments)
+            .await
+            .unwrap();
+        let refused = crate::dataset::CommitBuilder::new(handle)
+            .with_max_retries(0)
+            .execute(transaction)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                refused,
+                lance_core::Error::CommitConflict { .. }
+                    | lance_core::Error::RetryableCommitConflict { .. }
+            ),
+            "{refused}"
+        );
         assert_eq!(
-            Dataset::open(test_dir.as_str())
+            Dataset::open(raced.as_str())
                 .await
                 .unwrap()
                 .manifest
                 .version,
-            tip + 1
+            other.manifest.version
         );
-
-        let landed = crate::dataset::CommitBuilder::new(stale)
-            .execute(transaction)
-            .await
-            .unwrap();
-        assert_eq!(landed.manifest.version, tip + 2);
     }
 }

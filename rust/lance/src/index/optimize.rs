@@ -2258,36 +2258,62 @@ mod tests {
         );
     }
 
-    /// A prepared transaction is not rebased behind the caller's back: from a handle behind the
-    /// tip with no retries it is refused, with retries it lands after the racing append.
+    /// Lance's own conflict rules decide at a moved tip, even with no retries: a compatible commit
+    /// that already landed (an append) is rebased over, a conflicting one (the same index
+    /// extended by another writer) is refused and leaves the tip alone.
     #[tokio::test]
-    async fn prepare_optimize_indices_is_refused_at_a_moved_tip_with_zero_retries() {
-        let test_dir = TempStrDir::default();
-        let (dataset, options, merged) = staged_btree_results(&test_dir).await;
-        let transaction = prepare_optimize_indices_commit(&dataset, merged, &options)
-            .await
-            .unwrap()
-            .expect("results to commit");
-        let tip = dataset.manifest.version;
-        let mut other = Dataset::open(&test_dir).await.unwrap();
+    async fn prepare_optimize_indices_over_a_moved_tip_rebases_a_compatible_commit_and_refuses_a_conflicting_one()
+     {
+        let source = TempStrDir::default();
+        let appended = TempStrDir::default();
+        let raced = TempStrDir::default();
+        let (_, options, merged) = staged_btree_results(&source).await;
+        crate::utils::test::copy_dir_all(source.std_path(), appended.std_path()).unwrap();
+        crate::utils::test::copy_dir_all(source.std_path(), raced.std_path()).unwrap();
+        let prepare = |uri: String, merged: Vec<IndexSegmentResult>, options: OptimizeOptions| async move {
+            let handle = Arc::new(Dataset::open(&uri).await.unwrap());
+            let transaction = prepare_optimize_indices_commit(&handle, merged, &options)
+                .await
+                .unwrap()
+                .expect("results to commit");
+            (handle, transaction)
+        };
+
+        let (handle, transaction) = prepare(
+            appended.as_str().to_string(),
+            merged.clone(),
+            options.clone(),
+        )
+        .await;
+        let mut other = Dataset::open(&appended).await.unwrap();
         append(&mut other, 50, 50).await;
-        assert_eq!(other.manifest.version, tip + 1);
-
-        let stale = Arc::new(dataset);
-        let refused = crate::dataset::CommitBuilder::new(stale.clone())
+        let landed = crate::dataset::CommitBuilder::new(handle)
             .with_max_retries(0)
-            .execute(transaction.clone())
-            .await;
-        assert!(refused.is_err());
-        assert_eq!(
-            Dataset::open(&test_dir).await.unwrap().manifest.version,
-            tip + 1
-        );
-
-        let landed = crate::dataset::CommitBuilder::new(stale)
             .execute(transaction)
             .await
             .unwrap();
-        assert_eq!(landed.manifest.version, tip + 2);
+        assert_eq!(landed.manifest.version, other.manifest.version + 1);
+
+        let (handle, transaction) =
+            prepare(raced.as_str().to_string(), merged.clone(), options.clone()).await;
+        let mut other = Dataset::open(&raced).await.unwrap();
+        commit_optimize_indices(&mut other, merged, &options)
+            .await
+            .unwrap();
+        let tip = Dataset::open(&raced).await.unwrap().manifest.version;
+        let refused = crate::dataset::CommitBuilder::new(handle)
+            .with_max_retries(0)
+            .execute(transaction)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                refused,
+                lance_core::Error::CommitConflict { .. }
+                    | lance_core::Error::RetryableCommitConflict { .. }
+            ),
+            "{refused}"
+        );
+        assert_eq!(Dataset::open(&raced).await.unwrap().manifest.version, tip);
     }
 }

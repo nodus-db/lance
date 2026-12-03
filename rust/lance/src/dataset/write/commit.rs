@@ -1905,4 +1905,62 @@ mod tests {
         assert!(is_retryable_conflict(&refused), "{refused}");
         assert_eq!(dataset.latest_version_id().await.unwrap(), 3);
     }
+
+    #[tokio::test]
+    async fn strict_add_columns_commits_at_an_unchanged_tip_and_refuses_a_moved_one() {
+        use crate::dataset::NewColumnTransform;
+
+        let (dataset, _) = strict_fixture("memory://strict_add_columns").await;
+        let mut at_tip = (*dataset).clone();
+        at_tip
+            .add_columns_from(
+                1,
+                NewColumnTransform::SqlExpressions(vec![("j".into(), "i + 1".into())]),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(at_tip.manifest().version, 2);
+        assert!(at_tip.schema().field("j").is_some());
+
+        let (moved, batch) = strict_fixture("memory://strict_add_columns_moved").await;
+        foreign_append(&moved, &batch).await;
+        let mut stale = (*moved).clone();
+        let refused = stale
+            .add_columns_from(
+                1,
+                NewColumnTransform::SqlExpressions(vec![("k".into(), "i + 2".into())]),
+                None,
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(is_retryable_conflict(&refused), "{refused}");
+        assert_eq!(moved.latest_version_id().await.unwrap(), 2);
+    }
+
+    #[tokio::test]
+    async fn strict_alter_columns_commits_at_an_unchanged_tip_and_refuses_a_moved_one() {
+        use crate::dataset::ColumnAlteration;
+
+        let (dataset, _) = strict_fixture("memory://strict_alter_columns").await;
+        let mut at_tip = (*dataset).clone();
+        at_tip
+            .alter_columns_from(1, &[ColumnAlteration::new("i".into()).rename("j".into())])
+            .await
+            .unwrap();
+        assert_eq!(at_tip.manifest().version, 2);
+        assert!(at_tip.schema().field("j").is_some());
+
+        let (moved, batch) = strict_fixture("memory://strict_alter_columns_moved").await;
+        foreign_append(&moved, &batch).await;
+        let mut stale = (*moved).clone();
+        let refused = stale
+            .alter_columns_from(1, &[ColumnAlteration::new("i".into()).rename("k".into())])
+            .await
+            .unwrap_err();
+        assert!(is_retryable_conflict(&refused), "{refused}");
+        assert_eq!(moved.latest_version_id().await.unwrap(), 2);
+    }
 }

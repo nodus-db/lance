@@ -556,6 +556,7 @@ pub(super) async fn add_columns(
     transforms: NewColumnTransform,
     read_columns: Option<Vec<String>>,
     batch_size: Option<u32>,
+    expected_tip: Option<u64>,
 ) -> Result<()> {
     let (fragments, schema, _fragments_to_cleanup, preserves_nullability) =
         add_columns_to_fragments(
@@ -578,7 +579,7 @@ pub(super) async fn add_columns(
     // its response (or a post-commit callback) may have failed. Leave files
     // from failed attempts for dataset GC instead of risking live-data loss.
     dataset
-        .apply_commit(transaction, &Default::default(), &Default::default())
+        .apply_commit_expecting_tip(transaction, expected_tip)
         .await
 }
 
@@ -960,6 +961,7 @@ async fn add_columns_from_stream(
 pub(super) async fn alter_columns(
     dataset: &mut Dataset,
     alterations: &[ColumnAlteration],
+    expected_tip: Option<u64>,
 ) -> Result<()> {
     let unsupported = if alterations.iter().any(|a| a.data_type.is_some()) {
         Some(Unsupported::Retype)
@@ -1282,7 +1284,7 @@ pub(super) async fn alter_columns(
     // TODO: adjust the indices here for the new schema
 
     dataset
-        .apply_commit(transaction, &Default::default(), &Default::default())
+        .apply_commit_expecting_tip(transaction, expected_tip)
         .await?;
 
     Ok(())

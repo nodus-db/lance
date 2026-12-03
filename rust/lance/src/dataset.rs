@@ -2002,6 +2002,34 @@ impl Dataset {
         Ok(())
     }
 
+    /// [`Self::apply_commit`] that, when `expected_tip` is `Some`, commits only if the latest
+    /// version is exactly that tip and never rebases over anything after it (strict, one
+    /// attempt); the transaction is still conflict-checked over `(read_version, tip]`.
+    pub(crate) async fn apply_commit_expecting_tip(
+        &mut self,
+        transaction: Transaction,
+        expected_tip: Option<u64>,
+    ) -> Result<()> {
+        let (manifest, manifest_location) = Box::pin(commit_transaction(
+            self,
+            self.object_store.as_ref(),
+            self.commit_handler.as_ref(),
+            &transaction,
+            &Default::default(),
+            &Default::default(),
+            default_commit_retry_timeout(),
+            self.manifest_location.naming_scheme,
+            None,
+            None,
+            expected_tip,
+        ))
+        .await?;
+
+        self.set_manifest(Arc::new(manifest), manifest_location);
+
+        Ok(())
+    }
+
     /// Create a Scanner to scan the dataset.
     pub fn scan(&self) -> Scanner {
         Scanner::new(Arc::new(self.clone()))
@@ -4292,7 +4320,29 @@ impl Dataset {
         read_columns: Option<Vec<String>>,
         batch_size: Option<u32>,
     ) -> Result<()> {
-        schema_evolution::add_columns(self, transforms, read_columns, batch_size).await
+        schema_evolution::add_columns(self, transforms, read_columns, batch_size, None).await
+    }
+
+    /// [`Self::add_columns`], committed only if the latest version is exactly
+    /// `expected_latest_version`: a newer version (a compatible append included) is refused with
+    /// a retryable commit conflict and nothing is committed (one attempt, no rebase). The
+    /// transaction is still conflict-checked over the versions up to that tip. The new column
+    /// files are written before the commit and stay for GC after a refusal.
+    pub async fn add_columns_from(
+        &mut self,
+        expected_latest_version: u64,
+        transforms: NewColumnTransform,
+        read_columns: Option<Vec<String>>,
+        batch_size: Option<u32>,
+    ) -> Result<()> {
+        schema_evolution::add_columns(
+            self,
+            transforms,
+            read_columns,
+            batch_size,
+            Some(expected_latest_version),
+        )
+        .await
     }
 
     /// Modify columns in the dataset, changing their name, type, or nullability.
@@ -4304,7 +4354,18 @@ impl Dataset {
     /// it, call [optimize::compact_files()] and then
     /// [cleanup::cleanup_old_versions()] on the dataset.
     pub async fn alter_columns(&mut self, alterations: &[ColumnAlteration]) -> Result<()> {
-        schema_evolution::alter_columns(self, alterations).await
+        schema_evolution::alter_columns(self, alterations, None).await
+    }
+
+    /// [`Self::alter_columns`], committed only if the latest version is exactly
+    /// `expected_latest_version` (strict, one attempt, no rebase; a moved tip is a retryable
+    /// commit conflict). See [`Self::add_columns_from`].
+    pub async fn alter_columns_from(
+        &mut self,
+        expected_latest_version: u64,
+        alterations: &[ColumnAlteration],
+    ) -> Result<()> {
+        schema_evolution::alter_columns(self, alterations, Some(expected_latest_version)).await
     }
 
     /// Remove columns from the dataset.

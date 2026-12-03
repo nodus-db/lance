@@ -267,7 +267,8 @@ impl<'a> CommitBuilder<'a> {
     /// with a retryable commit conflict and nothing is written. The transaction is still
     /// conflict-checked against the versions in `(read_version, tip]`. One attempt only:
     /// `with_max_retries` is ignored, a lost manifest-write race is the same conflict.
-    /// Not supported with [`Self::with_detached`]. **Default is off.**
+    /// Not supported with [`Self::with_detached`]; ignored when the commit creates a new dataset
+    /// (there is no tip to compare). **Default is off.**
     pub fn with_expected_tip(mut self, tip: u64) -> Self {
         self.expected_tip = Some(ExpectedTip::Version(tip));
         self
@@ -1742,5 +1743,17 @@ mod tests {
             refused.to_string().contains("cannot be detached"),
             "{refused}"
         );
+    }
+
+    #[tokio::test]
+    async fn strict_mode_reports_a_lost_manifest_race_as_a_retryable_conflict() {
+        let (dataset, _) = strict_fixture("memory://strict_lost_race").await;
+        let refused = CommitBuilder::new(dataset)
+            .with_commit_handler(Arc::new(SlowConflictingCommitHandler))
+            .with_strict_read_version()
+            .execute(reserve(1))
+            .await
+            .unwrap_err();
+        assert!(is_retryable_conflict(&refused), "{refused}");
     }
 }

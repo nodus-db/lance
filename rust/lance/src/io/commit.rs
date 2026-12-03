@@ -1787,7 +1787,9 @@ pub(crate) async fn commit_transaction(
     let read_version = transaction.read_version;
     let mut target_version = read_version + 1;
     let original_dataset = dataset.clone();
-    let conditional_commit = expected_latest_version.is_some();
+    // One attempt, and every loss is a retryable conflict: the restore paths
+    // (`expected_latest_version`) and the strict builder mode (`expected_tip`).
+    let conditional_commit = expected_latest_version.is_some() || expected_tip.is_some();
     if let Some(expected) = expected_latest_version
         && expected != read_version
     {
@@ -1834,7 +1836,7 @@ pub(crate) async fn commit_transaction(
     // `transaction`.
     let mut tagged_rewrite = None;
 
-    let num_attempts = if conditional_commit || expected_tip.is_some() {
+    let num_attempts = if conditional_commit {
         1
     } else {
         std::cmp::max(commit_config.num_retries, 1)
@@ -2254,7 +2256,7 @@ pub(crate) async fn commit_transaction(
                             &current_transaction_file,
                         )
                         .await;
-                        if conditional_commit || expected_tip.is_some() {
+                        if conditional_commit {
                             return Err(Error::retryable_commit_conflict_source(
                                 target_version,
                                 Box::new(err),

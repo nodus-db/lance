@@ -73,8 +73,16 @@ async fn prepare_compaction_matches_commit_compaction() {
     };
     let completed = execute_compaction_plan(&dataset, &options).await;
     assert!(!completed.is_empty());
-    copy_dir_all(source.std_path(), a.std_path()).unwrap();
-    copy_dir_all(source.std_path(), b.std_path()).unwrap();
+    copy_dir_all(
+        std::path::Path::new(source.as_str()),
+        std::path::Path::new(a.as_str()),
+    )
+    .unwrap();
+    copy_dir_all(
+        std::path::Path::new(source.as_str()),
+        std::path::Path::new(b.as_str()),
+    )
+    .unwrap();
     let remap = || Arc::new(DatasetIndexRemapperOptions::default());
 
     let mut by_commit = Dataset::open(a.as_str()).await.unwrap();
@@ -199,8 +207,16 @@ async fn reserved_matches_commit_compaction(indexed: bool) {
     let a = TempStrDir::default();
     let b = TempStrDir::default();
     let (completed, options) = staged_table(&source, indexed).await;
-    copy_dir_all(source.std_path(), a.std_path()).unwrap();
-    copy_dir_all(source.std_path(), b.std_path()).unwrap();
+    copy_dir_all(
+        std::path::Path::new(source.as_str()),
+        std::path::Path::new(a.as_str()),
+    )
+    .unwrap();
+    copy_dir_all(
+        std::path::Path::new(source.as_str()),
+        std::path::Path::new(b.as_str()),
+    )
+    .unwrap();
 
     let mut handle = Dataset::open(a.as_str()).await.unwrap();
     commit_compaction(
@@ -252,8 +268,16 @@ async fn prepare_compaction_reserved_strict_commit_refuses_a_moved_tip() {
     let appended = TempStrDir::default();
     let deleted = TempStrDir::default();
     let (completed, options) = staged_table(&source, false).await;
-    copy_dir_all(source.std_path(), appended.std_path()).unwrap();
-    copy_dir_all(source.std_path(), deleted.std_path()).unwrap();
+    copy_dir_all(
+        std::path::Path::new(source.as_str()),
+        std::path::Path::new(appended.as_str()),
+    )
+    .unwrap();
+    copy_dir_all(
+        std::path::Path::new(source.as_str()),
+        std::path::Path::new(deleted.as_str()),
+    )
+    .unwrap();
     let is_retryable =
         |err: &lance_core::Error| matches!(err, lance_core::Error::RetryableCommitConflict { .. });
 

@@ -93,8 +93,8 @@ use lance_index::pbold::InvertedIndexDetails;
 use lance_index::progress::{IndexBuildProgress, noop_progress};
 use lance_index::scalar::InvertedIndexParams;
 use lance_table::format::{Fragment, IndexMetadata};
-use prost::Message;
 use lance_table::io::commit::CommitConfig;
+use prost::Message;
 use roaring::RoaringBitmap;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -2211,8 +2211,16 @@ mod tests {
         let a = TempStrDir::default();
         let b = TempStrDir::default();
         let (_, options, merged) = staged_btree_results(&source).await;
-        crate::utils::test::copy_dir_all(source.std_path(), a.std_path()).unwrap();
-        crate::utils::test::copy_dir_all(source.std_path(), b.std_path()).unwrap();
+        crate::utils::test::copy_dir_all(
+            std::path::Path::new(source.as_str()),
+            std::path::Path::new(a.as_str()),
+        )
+        .unwrap();
+        crate::utils::test::copy_dir_all(
+            std::path::Path::new(source.as_str()),
+            std::path::Path::new(b.as_str()),
+        )
+        .unwrap();
 
         let mut by_commit = Dataset::open(&a).await.unwrap();
         commit_optimize_indices(&mut by_commit, merged.clone(), &options)
@@ -2268,8 +2276,16 @@ mod tests {
         let appended = TempStrDir::default();
         let raced = TempStrDir::default();
         let (_, options, merged) = staged_btree_results(&source).await;
-        crate::utils::test::copy_dir_all(source.std_path(), appended.std_path()).unwrap();
-        crate::utils::test::copy_dir_all(source.std_path(), raced.std_path()).unwrap();
+        crate::utils::test::copy_dir_all(
+            std::path::Path::new(source.as_str()),
+            std::path::Path::new(appended.as_str()),
+        )
+        .unwrap();
+        crate::utils::test::copy_dir_all(
+            std::path::Path::new(source.as_str()),
+            std::path::Path::new(raced.as_str()),
+        )
+        .unwrap();
         let prepare = |uri: String, merged: Vec<IndexSegmentResult>, options: OptimizeOptions| async move {
             let handle = Arc::new(Dataset::open(&uri).await.unwrap());
             let transaction = prepare_optimize_indices_commit(&handle, merged, &options)

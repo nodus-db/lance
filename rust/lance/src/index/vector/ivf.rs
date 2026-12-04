@@ -9184,6 +9184,7 @@ mod tests {
             metric_policy,
             local_k,
             1,
+            None,
             Arc::new(|_, _| {}),
         )
         .unwrap();
@@ -9918,6 +9919,7 @@ mod tests {
             &initial,
             Some(&fragment_ids),
             1,
+            None,
             Arc::new(|_, _| {}),
         )
         .await

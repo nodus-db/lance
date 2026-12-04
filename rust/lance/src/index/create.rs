@@ -5305,8 +5305,16 @@ mod tests {
         let a = TempStrDir::default();
         let b = TempStrDir::default();
         let (_, segments) = staged_btree_segments(source.as_str()).await;
-        crate::utils::test::copy_dir_all(source.std_path(), a.std_path()).unwrap();
-        crate::utils::test::copy_dir_all(source.std_path(), b.std_path()).unwrap();
+        crate::utils::test::copy_dir_all(
+            std::path::Path::new(source.as_str()),
+            std::path::Path::new(a.as_str()),
+        )
+        .unwrap();
+        crate::utils::test::copy_dir_all(
+            std::path::Path::new(source.as_str()),
+            std::path::Path::new(b.as_str()),
+        )
+        .unwrap();
 
         let mut by_commit = Dataset::open(a.as_str()).await.unwrap();
         by_commit
@@ -5358,8 +5366,16 @@ mod tests {
         let appended = TempStrDir::default();
         let raced = TempStrDir::default();
         let (_, segments) = staged_btree_segments(source.as_str()).await;
-        crate::utils::test::copy_dir_all(source.std_path(), appended.std_path()).unwrap();
-        crate::utils::test::copy_dir_all(source.std_path(), raced.std_path()).unwrap();
+        crate::utils::test::copy_dir_all(
+            std::path::Path::new(source.as_str()),
+            std::path::Path::new(appended.as_str()),
+        )
+        .unwrap();
+        crate::utils::test::copy_dir_all(
+            std::path::Path::new(source.as_str()),
+            std::path::Path::new(raced.as_str()),
+        )
+        .unwrap();
         let prepare = |uri: String, segments: Vec<IndexMetadata>| async move {
             let handle = Arc::new(Dataset::open(&uri).await.unwrap());
             let transaction = handle

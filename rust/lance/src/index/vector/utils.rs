@@ -1457,7 +1457,7 @@ mod tests {
         // vector and a 4 KiB local block it returns one row per batch.
         dataset.object_store.io_stats_incremental();
         let point_scan =
-            sample_training_data_scan(&dataset, "vec", SAMPLE_ROWS, ROWS, 2048 * 4).unwrap();
+            sample_training_data_scan(&dataset, "vec", SAMPLE_ROWS, ROWS, 2048 * 4, None).unwrap();
         let point_sample = sample_nullable_fsl(
             "vec",
             SAMPLE_ROWS,

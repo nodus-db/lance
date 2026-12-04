@@ -299,3 +299,44 @@ multiple-crate-versions = "allow"
 single_range_in_vec_init = "allow"
 large_futures = "deny"
 disallowed_macros = "deny"
+
+# Nodus dependency set (mirrors the engine's [patch.crates-io] at ea2764b2d for the crates below, same revs):
+# arrow/parquet 60.1 pair only with the nodus-db DataFusion 55.2 fork; crates.io DataFusion 55.x needs arrow 59 and
+# does not compile against this workspace's arrow 60 (lance-core error.rs ArrowError conversion).
+[patch.crates-io]
+object_store = { git = "https://github.com/nodus-db/arrow-rs-object-store", rev = "5c1f68cce28cf3e413c2f7ec6fde76f4efc967df", version = "0.14.2" }
+datafusion = { git = "https://github.com/nodus-db/datafusion", rev = "f5d7c7ba8ec80db666d7aaf66b5493c2b290614f" }
+datafusion-catalog = { git = "https://github.com/nodus-db/datafusion", rev = "f5d7c7ba8ec80db666d7aaf66b5493c2b290614f" }
+datafusion-catalog-listing = { git = "https://github.com/nodus-db/datafusion", rev = "f5d7c7ba8ec80db666d7aaf66b5493c2b290614f" }
+datafusion-common = { git = "https://github.com/nodus-db/datafusion", rev = "f5d7c7ba8ec80db666d7aaf66b5493c2b290614f" }
+datafusion-common-runtime = { git = "https://github.com/nodus-db/datafusion", rev = "f5d7c7ba8ec80db666d7aaf66b5493c2b290614f" }
+datafusion-datasource = { git = "https://github.com/nodus-db/datafusion", rev = "f5d7c7ba8ec80db666d7aaf66b5493c2b290614f" }
+datafusion-datasource-arrow = { git = "https://github.com/nodus-db/datafusion", rev = "f5d7c7ba8ec80db666d7aaf66b5493c2b290614f" }
+datafusion-datasource-csv = { git = "https://github.com/nodus-db/datafusion", rev = "f5d7c7ba8ec80db666d7aaf66b5493c2b290614f" }
+datafusion-datasource-json = { git = "https://github.com/nodus-db/datafusion", rev = "f5d7c7ba8ec80db666d7aaf66b5493c2b290614f" }
+datafusion-datasource-parquet = { git = "https://github.com/nodus-db/datafusion", rev = "f5d7c7ba8ec80db666d7aaf66b5493c2b290614f" }
+datafusion-doc = { git = "https://github.com/nodus-db/datafusion", rev = "f5d7c7ba8ec80db666d7aaf66b5493c2b290614f" }
+datafusion-execution = { git = "https://github.com/nodus-db/datafusion", rev = "f5d7c7ba8ec80db666d7aaf66b5493c2b290614f" }
+datafusion-expr = { git = "https://github.com/nodus-db/datafusion", rev = "f5d7c7ba8ec80db666d7aaf66b5493c2b290614f" }
+datafusion-expr-common = { git = "https://github.com/nodus-db/datafusion", rev = "f5d7c7ba8ec80db666d7aaf66b5493c2b290614f" }
+datafusion-functions = { git = "https://github.com/nodus-db/datafusion", rev = "f5d7c7ba8ec80db666d7aaf66b5493c2b290614f" }
+datafusion-functions-aggregate = { git = "https://github.com/nodus-db/datafusion", rev = "f5d7c7ba8ec80db666d7aaf66b5493c2b290614f" }
+datafusion-functions-aggregate-common = { git = "https://github.com/nodus-db/datafusion", rev = "f5d7c7ba8ec80db666d7aaf66b5493c2b290614f" }
+datafusion-functions-nested = { git = "https://github.com/nodus-db/datafusion", rev = "f5d7c7ba8ec80db666d7aaf66b5493c2b290614f" }
+datafusion-functions-table = { git = "https://github.com/nodus-db/datafusion", rev = "f5d7c7ba8ec80db666d7aaf66b5493c2b290614f" }
+datafusion-functions-window = { git = "https://github.com/nodus-db/datafusion", rev = "f5d7c7ba8ec80db666d7aaf66b5493c2b290614f" }
+datafusion-functions-window-common = { git = "https://github.com/nodus-db/datafusion", rev = "f5d7c7ba8ec80db666d7aaf66b5493c2b290614f" }
+datafusion-macros = { git = "https://github.com/nodus-db/datafusion", rev = "f5d7c7ba8ec80db666d7aaf66b5493c2b290614f" }
+datafusion-optimizer = { git = "https://github.com/nodus-db/datafusion", rev = "f5d7c7ba8ec80db666d7aaf66b5493c2b290614f" }
+datafusion-physical-expr = { git = "https://github.com/nodus-db/datafusion", rev = "f5d7c7ba8ec80db666d7aaf66b5493c2b290614f" }
+datafusion-physical-expr-adapter = { git = "https://github.com/nodus-db/datafusion", rev = "f5d7c7ba8ec80db666d7aaf66b5493c2b290614f" }
+datafusion-physical-expr-common = { git = "https://github.com/nodus-db/datafusion", rev = "f5d7c7ba8ec80db666d7aaf66b5493c2b290614f" }
+datafusion-physical-optimizer = { git = "https://github.com/nodus-db/datafusion", rev = "f5d7c7ba8ec80db666d7aaf66b5493c2b290614f" }
+datafusion-physical-plan = { git = "https://github.com/nodus-db/datafusion", rev = "f5d7c7ba8ec80db666d7aaf66b5493c2b290614f" }
+datafusion-proto = { git = "https://github.com/nodus-db/datafusion", rev = "f5d7c7ba8ec80db666d7aaf66b5493c2b290614f" }
+datafusion-proto-common = { git = "https://github.com/nodus-db/datafusion", rev = "f5d7c7ba8ec80db666d7aaf66b5493c2b290614f" }
+datafusion-proto-models = { git = "https://github.com/nodus-db/datafusion", rev = "f5d7c7ba8ec80db666d7aaf66b5493c2b290614f" }
+datafusion-pruning = { git = "https://github.com/nodus-db/datafusion", rev = "f5d7c7ba8ec80db666d7aaf66b5493c2b290614f" }
+datafusion-session = { git = "https://github.com/nodus-db/datafusion", rev = "f5d7c7ba8ec80db666d7aaf66b5493c2b290614f" }
+datafusion-sql = { git = "https://github.com/nodus-db/datafusion", rev = "f5d7c7ba8ec80db666d7aaf66b5493c2b290614f" }
+geodatafusion = { git = "https://github.com/nodus-db/geodatafusion", rev = "2f0f47097ee711151db3fdf5bcf8df37b205056c" }

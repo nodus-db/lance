@@ -2210,7 +2210,7 @@ mod tests {
         let source = TempStrDir::default();
         let a = TempStrDir::default();
         let b = TempStrDir::default();
-        let (_, options, merged) = staged_btree_results(&source).await;
+        let (_, options, merged) = Box::pin(staged_btree_results(&source)).await;
         crate::utils::test::copy_dir_all(
             std::path::Path::new(source.as_str()),
             std::path::Path::new(a.as_str()),
@@ -2275,7 +2275,7 @@ mod tests {
         let source = TempStrDir::default();
         let appended = TempStrDir::default();
         let raced = TempStrDir::default();
-        let (_, options, merged) = staged_btree_results(&source).await;
+        let (_, options, merged) = Box::pin(staged_btree_results(&source)).await;
         crate::utils::test::copy_dir_all(
             std::path::Path::new(source.as_str()),
             std::path::Path::new(appended.as_str()),

@@ -251,12 +251,12 @@ async fn reserved_matches_commit_compaction(indexed: bool) {
 
 #[tokio::test]
 async fn prepare_compaction_reserved_matches_commit_compaction() {
-    reserved_matches_commit_compaction(true).await;
+    Box::pin(reserved_matches_commit_compaction(true)).await;
 }
 
 #[tokio::test]
 async fn prepare_compaction_reserved_plain_table_matches_commit_compaction() {
-    reserved_matches_commit_compaction(false).await;
+    Box::pin(reserved_matches_commit_compaction(false)).await;
 }
 
 /// The strict commit (`with_expected_tip` at the reservation) refuses any commit that moved the
